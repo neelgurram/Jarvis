@@ -1,0 +1,52 @@
+/* JARVIS holographic design tokens — the definitive language (Phase 15).
+   Depths: never pure black — holograms float in deep blue air.
+   All translucency derives from the four cyan alpha stops. */
+:root {
+  /* depth ramp */
+  --bg-void: #01040a;
+  --bg-0: #020610;
+  --bg-1: #04101f;
+  --bg-2: #071a2e;
+
+  /* cyan ramp */
+  --cyan-100: #eafcff;   /* specular peaks */
+  --cyan-200: #bff4ff;   /* bright text */
+  --cyan-300: #7cebff;
+  --cyan-400: #4de8ff;   /* primary */
+  --cyan-500: #1fa8c9;
+  --cyan-600: #0e5f7a;   /* structure lines */
+  --cyan-700: #0a3a52;   /* faint grid */
+
+  /* functional */
+  --green: #58ffb1;      /* listening / ok */
+  --amber: #ffb84d;      /* warning / offline brain */
+  --red: #ff5d6c;        /* danger / link lost */
+  --violet: #9d7cff;     /* Grok deep-tier activity ONLY */
+
+  /* derived alphas (the only translucency stops) */
+  --a-glow: rgba(77, 232, 255, 0.55);
+  --a-border: rgba(77, 232, 255, 0.35);
+  --a-fill: rgba(77, 232, 255, 0.12);
+  --a-faint: rgba(77, 232, 255, 0.06);
+
+  --text: #d8f4ff;
+  --text-dim: #7fb4c9;
+  --glass: rgba(7, 22, 38, 0.66);
+
+  /* type */
+  --f-display: "Orbitron", sans-serif;
+  --f-ui: "Rajdhani", sans-serif;
+  --f-mono: "Share Tech Mono", monospace;
+
+  /* layout */
+  --statusbar-h: 50px;
+  --console-h: 62px;
+  --dock-w: 60px;
+
+  /* motion */
+  --ease-holo: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* head parallax (written by stage/parallax.js) */
+  --parallax-x: 0px;
+  --parallax-y: 0px;
+}

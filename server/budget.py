@@ -151,6 +151,18 @@ class BudgetGovernor:
 
         self._emit("budget.update", self.status())
 
+    def reset_api(self, api: str) -> None:
+        """Zero one API's month-to-date spend (dev tool for cap simulations)."""
+        self._check_rollover()
+        if api in self.state["spend"]:
+            self.state["spend"][api] = 0.0
+            self.state["warned"] = [w for w in self.state.get("warned", []) if w != api]
+            self.state["log"] = [
+                e for e in self.state.get("log", []) if e.get("api") != api
+            ]
+            self._save()
+            self._emit("budget.update", self.status())
+
     def status(self) -> dict[str, Any]:
         """Dashboard snapshot: per-API spend/remaining plus days until reset."""
         self._check_rollover()

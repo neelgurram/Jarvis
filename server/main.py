@@ -116,6 +116,46 @@ async def tts_endpoint(text: str = "", voice: str = ""):
     return Response(content=wav, media_type="audio/wav")
 
 
+@app.post("/api/budget/simulate")
+async def budget_simulate(payload: dict):
+    """Prove the Phase 5 hard cap without spending a cent.
+
+    Body: {"api": "grok"|"perplexity"|"gen3d", "amount": 4.0} books simulated
+    spend; {"api": ..., "reset": true} zeroes it back. Response shows whether
+    the next paid call would be blocked.
+    """
+    from . import wiring
+
+    if not wiring.budget:
+        return JSONResponse({"error": "budget governor offline"}, status_code=503)
+    api = str(payload.get("api", ""))
+    if api not in ("grok", "perplexity", "gen3d"):
+        return JSONResponse({"error": "api must be grok|perplexity|gen3d"}, status_code=400)
+    booked = blocked_reason = None
+    if payload.get("reset"):
+        wiring.budget.reset_api(api)
+    else:
+        amount = float(payload.get("amount", 0))
+        if not 0 < amount <= 10:
+            return JSONResponse({"error": "amount must be 0-10"}, status_code=400)
+        # Mirror the real call flow exactly: gate first, book only if allowed.
+        allowed, reason = wiring.budget.can_spend(api, amount)
+        if allowed:
+            wiring.budget.record(api, amount, note="SIMULATED (cap test)")
+            booked = amount
+        else:
+            blocked_reason = reason
+    allowed, reason = wiring.budget.can_spend(api)
+    return {
+        "api": api,
+        "booked": booked,
+        "call_was_blocked": blocked_reason,
+        "next_call_allowed": allowed,
+        "reason": reason,
+        "status": wiring.budget.status()["apis"][api],
+    }
+
+
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
     await ws.accept()
@@ -130,7 +170,10 @@ async def ws_endpoint(ws: WebSocket):
             except (json.JSONDecodeError, AttributeError):
                 continue
             if topic in CLIENT_PUB_ALLOW:
-                await bus.publish(topic, data)
+                # Fire-and-forget: a long-running handler (e.g. a conversation
+                # awaiting a safety confirmation) must never block this receive
+                # loop — the confirmation answer arrives through it.
+                asyncio.create_task(bus.publish(topic, data))
     except WebSocketDisconnect:
         pass
     finally:
