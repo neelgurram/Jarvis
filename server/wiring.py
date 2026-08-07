@@ -20,11 +20,13 @@ lab = None
 tutor = None
 style_clone = None
 voice_pipeline = None
+proactive = None
+computer_control = None
 
 
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
-        style_clone, voice_pipeline
+        style_clone, voice_pipeline, proactive, computer_control
 
     import asyncio
 
@@ -114,6 +116,20 @@ async def startup(bus) -> None:
         AppWindowLauncher(bus)
     except Exception:
         log.exception("app-window launcher failed to start")
+
+    try:
+        from .computer_control import ComputerControl
+
+        computer_control = ComputerControl(bus)
+    except Exception:
+        log.exception("computer control failed to start")
+
+    try:
+        from .proactive import Proactive
+
+        proactive = Proactive(bus, memory, settings)
+    except Exception:
+        log.exception("proactive engine failed to start")
 
     try:
         if settings.voice_enabled:

@@ -80,6 +80,67 @@ async def on_chat_user(topic: str, data) -> None:
             await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "safety"})
             return
 
+    # Computer control (Phase 6): "open calculator", "search for X",
+    # "delete <file>" — parsed to real tools; risky ones confirm on screen.
+    try:
+        from .computer_control import parse_command
+
+        cmd = parse_command(text)
+    except Exception:
+        cmd = None
+    if cmd:
+        import asyncio
+
+        tool_name, args, reply = cmd
+        from .tools import dispatch
+
+        async def _run() -> None:
+            result = await dispatch(tool_name, args)
+            if not result.get("ok"):
+                await bus.publish(
+                    "toast",
+                    {"level": "warn", "text": f"{tool_name}: {result.get('error', 'failed')}"},
+                )
+
+        asyncio.create_task(_run())
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "system"})
+        return
+
+    # Proactive engine (Phase 7): reminders and timers by voice.
+    try:
+        from . import wiring
+        from .proactive import parse_reminder
+
+        reminder = parse_reminder(text) if wiring.proactive else None
+    except Exception:
+        reminder = None
+    if reminder:
+        import time as _time
+
+        message, fire_at = reminder
+        from . import wiring
+
+        wiring.proactive.schedule(message, fire_at)
+        mins = max(1, round((fire_at - _time.time()) / 60))
+        when = _time.strftime("%H:%M", _time.localtime(fire_at))
+        reply = f"Very good, sir. I'll remind you at {when} — about {mins} minute{'s' if mins != 1 else ''} from now."
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "proactive"})
+        return
+    if re.search(r"\b(cancel|clear)\b.{0,12}\breminders?\b", text, re.I):
+        from . import wiring
+
+        count = wiring.proactive.cancel_all() if wiring.proactive else 0
+        reply = (f"Cancelled {count} reminder{'s' if count != 1 else ''}, sir."
+                 if count else "There are no pending reminders, sir.")
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "proactive"})
+        return
+
     # Instant path: trivial intents answer in milliseconds, no LLM (Phase 2
     # latency rule — asking the time must never wait on a 7B model).
     if intent.path == "fast" and not intent.modules:
