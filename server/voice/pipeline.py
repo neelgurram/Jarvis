@@ -173,12 +173,12 @@ class VoicePipeline:
             self._speaker.stop()
             self._speaker.speak("Going quiet, sir.", final=False)
         self.mode["wake"] = False
-        self.mode["reason"] = "sleeping — tap VOICE or say nothing; wake from the UI"
-        self._bus.publish_soon("voice.mode", dict(self.mode))
-        self._bus.publish_soon("voice.listening", {"on": False})
+        self.mode["reason"] = 'sleeping — say "Hey Jarvis" or tap VOICE to wake'
+        self._bus.publish_threadsafe("voice.mode", dict(self.mode))
+        self._bus.publish_threadsafe("voice.listening", {"on": False})
         log.info("voice pipeline sleeping (user command)")
 
-    def _exit_sleep(self) -> None:
+    def _exit_sleep(self, speak_ack: bool = True) -> None:
         if not self._sleeping:
             return
         self._sleeping = False
@@ -187,10 +187,12 @@ class VoicePipeline:
         self.mode["reason"] = ""
         self._wake.reset()
         self._endpointer.reset()
-        self._bus.publish_soon("voice.mode", dict(self.mode))
-        if self._speaker:
+        self._bus.publish_threadsafe("voice.mode", dict(self.mode))
+        # Woken by the wake word itself: stay quiet and just listen for the
+        # command — speaking "Online, sir." would talk over the user.
+        if speak_ack and self._speaker:
             self._speaker.speak("Online, sir.", final=False)
-        log.info("voice pipeline awake (user command)")
+        log.info("voice pipeline awake")
 
     async def _on_speaking_end(self, topic, data) -> None:
         d = data or {}
@@ -249,8 +251,16 @@ class VoicePipeline:
                 continue
 
             if self._sleeping:
+                # Asleep = deaf to everything EXCEPT the wake word.
                 listening = False
-                continue  # drain frames; the mic is ignored until UI wake
+                if self._wake.triggered(self._wake.process(frame)):
+                    log.info("wake word during sleep — waking up")
+                    self._exit_sleep(speak_ack=False)
+                    self._endpointer.reset()
+                    listening = True
+                    t_wake = time.monotonic()
+                    self._publish_wake(1.0)
+                continue
 
             now = time.monotonic()
             speaking = bool(self._speaker and self._speaker.speaking)
