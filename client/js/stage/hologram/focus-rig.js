@@ -173,6 +173,28 @@ export class FocusRig {
     if (mesh === this.focusMesh) this.pinned = true;
   }
 
+  /** Voice edit: displace a part along a VIEW-space direction (x = screen
+   *  right, y = up, z = toward the camera), composed on top of any explode or
+   *  drag offsets via the same drag-spring system — the part stays where put. */
+  moveView(mesh, dir = [0, 0, 0], amount = 0.4) {
+    if (!mesh || !mesh.parent) return;
+    const dx = Number(dir[0]) || 0;
+    const dy = Number(dir[1]) || 0;
+    const dz = Number(dir[2]) || 0;
+    if (!dx && !dy && !dz) return;
+    _right.setFromMatrixColumn(this.camera.matrixWorld, 0).normalize();
+    _up.setFromMatrixColumn(this.camera.matrixWorld, 1).normalize();
+    _dir.setFromMatrixColumn(this.camera.matrixWorld, 2).normalize(); // toward viewer
+    _v2.set(0, 0, 0)
+      .addScaledVector(_right, dx)
+      .addScaledVector(_up, dy)
+      .addScaledVector(_dir, dz);
+    if (_v2.lengthSq() < 1e-9) return;
+    _v2.normalize().multiplyScalar(amount);
+    this._nudgeWorld(mesh, _v2);
+    if (mesh === this.focusMesh) this.pinned = true; // don't re-center against it
+  }
+
   /** Spring every dragged part back home (fist / reassemble). */
   releaseDrags() {
     for (const d of this.drags.values()) d.spring.setTarget(0, 0, 0);

@@ -51,6 +51,31 @@ async def detect_model() -> str | None:
     return None
 
 
+async def list_models() -> list[str] | None:
+    """Return installed model names from ``/api/tags``, or None if unreachable.
+
+    None (vs an empty list) lets callers distinguish "Ollama is down" from
+    "Ollama answered and the model genuinely isn't installed".
+    """
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            resp = await client.get(f"{settings.ollama_url}/api/tags")
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception:
+        return None
+
+    models = data.get("models") if isinstance(data, dict) else None
+    names: list[str] = []
+    if isinstance(models, list):
+        for entry in models:
+            if isinstance(entry, dict):
+                name = entry.get("name") or entry.get("model")
+                if name:
+                    names.append(str(name))
+    return names
+
+
 async def generate(
     messages: list[dict], model: str | None = None, timeout: float = 180.0
 ) -> str:

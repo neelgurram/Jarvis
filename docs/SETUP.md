@@ -25,17 +25,26 @@ python run.py          # → http://localhost:8020
 
 Works immediately with zero keys: offline brain + all simulated systems.
 
-## 2. Local model (Tier 1 — recommended)
+## 2. Local models (Tier 1 — recommended)
 
 Install [Ollama](https://ollama.com), then any chat model:
 
 ```powershell
-ollama pull llama3.2:3b     # small & fast on CPU — good JARVIS fit
+ollama pull llama3.2:3b            # small & fast on CPU — everyday JARVIS fit
+ollama pull qwen2.5:7b-instruct    # optional: FREE deep-reasoning tier
 ```
 
 JARVIS auto-detects the first installed model on boot (override with
 `OLLAMA_MODEL=` in `.env`). A ~3B model answers much faster on the Victus CPU
-than large ones.
+than large ones, so it stays the everyday brain.
+
+**Deep local tier (free):** hard questions ("analyze…", "explain in depth…")
+route to a stronger local model — default `qwen2.5:7b-instruct`, override with
+`OLLAMA_DEEP_MODEL=` in `.env`. It only fires when that model is actually
+installed; otherwise the deep path falls back to the fast model. JARVIS speaks
+an acknowledgment ("On it, sir") immediately, then the 7B answers — expect
+30–90 s on CPU for long analyses. Replies show the `local-deep` tier chip.
+Deep-path order: Grok (if key + budget) → deep local → fast local → offline.
 
 ## 3. The real voice (wake word + British TTS)
 

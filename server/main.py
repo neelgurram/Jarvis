@@ -72,7 +72,9 @@ class ClientHub:
             return
         msg = json.dumps({"topic": topic, "data": data}, default=str)
         dead = []
-        for ws in self.clients:
+        # Snapshot: a client (dis)connecting mid-broadcast mutates the set and
+        # raised "Set changed size during iteration" (found by scripts/validate.py).
+        for ws in list(self.clients):
             try:
                 await ws.send_text(msg)
             except Exception:

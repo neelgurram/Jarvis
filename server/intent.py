@@ -77,7 +77,10 @@ _HOLO_PATTERNS: list[tuple[str, str, dict, str]] = [
      {"action": "cycle", "dirn": -1}, "Previous projection."),
     (r"\b(close|dismiss|end|kill) .{0,10}(projection|hologram)\b",
      "hologram.command", {"action": "close"}, "Closing the projection, sir."),
-    (r"\b(spin|rotate) (it|the (model|hologram|projection))\b",
+    # Bare "spin it" toggles the ambient spin; a quantified turn ("rotate it
+    # 45 degrees") falls through to the LLM edit translator instead.
+    (r"\b(spin|rotate) (it|the (model|hologram|projection))\b"
+     r"(?!\s*(?:by\s+)?-?\d)(?!.{0,16}\bdegrees?\b)",
      "hologram.command", {"action": "spin_on"}, "Rotating."),
 ]
 
@@ -179,10 +182,14 @@ def classify(text: str) -> Intent:
             if m not in intent.modules:
                 intent.modules.append(m)
 
-    for category, pattern in RISK_PATTERNS.items():
-        if re.search(pattern, t):
-            intent.risk = category
-            break
+    # Questions never arm the risk gate: asking ABOUT deleting/ordering is not
+    # an action ("what's a good way to remember the ORDER of the planets" must
+    # not trip the purchase confirmation). Found by scripts/validate.py.
+    if not is_question:
+        for category, pattern in RISK_PATTERNS.items():
+            if re.search(pattern, t):
+                intent.risk = category
+                break
 
     if any(m in t for m in LIVE_MARKERS):
         intent.path = "live"

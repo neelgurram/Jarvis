@@ -35,6 +35,9 @@ class Settings:
     # Tier 1 — local model
     ollama_url: str = os.getenv("OLLAMA_URL", "http://localhost:11434")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "")  # blank = auto-detect
+    # Tier 1.5 — deep local model (free deep reasoning). Used on the deep path
+    # only when installed in Ollama; the 3B fast model stays for everyday speed.
+    ollama_deep_model: str = os.getenv("OLLAMA_DEEP_MODEL", "qwen2.5:7b-instruct")
 
     # Tier 2/3/4 — paid APIs (blank = disabled, local fallback)
     xai_api_key: str = os.getenv("XAI_API_KEY", "")

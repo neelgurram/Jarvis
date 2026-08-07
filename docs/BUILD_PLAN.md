@@ -14,7 +14,7 @@ Source of truth: [MASTER_PLAN.md](MASTER_PLAN.md). Status legend:
 | 6 | Computer control | ⏳ | Planned Stage 8: safe app open/close, file ops w/ confirm, browser tasks |
 | 7 | Proactive context engine | ⏳ | Planned Stage 8: reminders, routine awareness, study nudges |
 | 8 | Safety & permission layer | ✅ | `server/safety.py` — confirm-gated delete/send/purchase/system; gestures structurally can't be destructive |
-| 9 | Core validation & performance | 🔄 | Voice latency logged per stage; full-day idle + stability runs = final stage |
+| 9 | Core validation & performance | ✅ | `scripts/validate.py` → [VALIDATION.md](VALIDATION.md) **passed 2026-08-07**: 23-command latency suite (instant p95 3 ms, switchboard p95 27 ms, LLM-fast p95 7.0 s — all budgets met), offline-fallback + budget-cap + WS-reconnect drills, RSS +17 MB across the suite. Found & fixed: question-phrasing risk-gate false positive, broadcast set-mutation race. Full-day idle soak still open |
 | 10 | Grok routing finalization | ✅ | `server/llm_router.py` — tiered waterfall live; activates with XAI_API_KEY, budget-gated |
 | 11 | Holographic layer core | ✅ | `client/js/stage/hologram/` — pedestal on the WebGL stage, materialize, part picking |
 | 12 | Hologram manipulation | ✅ | Explode/reassemble (verified), **voice control** ("explode it", "highlight the X", "zoom in"), gestures wired |

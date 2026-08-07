@@ -9,9 +9,9 @@ from __future__ import annotations
 import logging
 import re
 
-from . import persona
+from . import holo_editor, persona
 from .event_bus import bus
-from .intent import classify, hologram_command
+from .intent import _QUESTION_RE, classify, hologram_command
 from .safety import safety
 
 log = logging.getLogger("jarvis.conversation")
@@ -22,8 +22,9 @@ router = None
 style_clone = None
 tutor = None
 
-# Live hologram state, reported by clients (hologram.state {object|null}).
-_holo = {"object": None}
+# Live hologram state, reported by clients (hologram.state {object|null,
+# parts: [...]}) — the parts list feeds the LLM edit translator.
+_holo = {"object": None, "parts": []}
 
 
 async def on_chat_user(topic: str, data) -> None:
@@ -62,6 +63,30 @@ async def on_chat_user(topic: str, data) -> None:
         return
 
     intent = classify(text)
+
+    # Natural-language hologram editing (Phase 26): a projection is live, the
+    # regex phrasebook above missed, no new model was named, and the words
+    # smell like manipulation — let the fast LLM translate to ONE viewer
+    # command BEFORE the chat path. On any doubt it returns None and we fall
+    # through to normal conversation; success is never faked.
+    if (
+        _holo["object"]
+        and intent.hologram_object is None
+        and not _QUESTION_RE.match(text)
+        and holo_editor.MANIP_RE.search(text)
+    ):
+        await bus.publish("chat.thinking", {"path": "fast"})
+        cmd = await holo_editor.translate(text, _holo.get("parts"), router)
+        if cmd:
+            await bus.publish("hologram.command", cmd)
+            reply = holo_editor.confirmation(cmd)
+            if memory:
+                memory.add_message("user", text, session)
+                memory.add_message("assistant", reply, session)
+            await bus.publish(
+                "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
+            )
+            return
 
     # Honest hologram fallback: a specific object was requested but isn't in
     # the library — say so plainly, never promise a projection we can't render.
@@ -277,6 +302,11 @@ async def on_client_hello(topic: str, data) -> None:
 
 async def on_holo_state(topic: str, data) -> None:
     _holo["object"] = (data or {}).get("object")
+    parts = (data or {}).get("parts")
+    if isinstance(parts, list):
+        _holo["parts"] = [str(p)[:60] for p in parts[:40]]
+    elif _holo["object"] is None:
+        _holo["parts"] = []
 
 
 def wire() -> None:

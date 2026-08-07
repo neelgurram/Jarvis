@@ -6,7 +6,7 @@
 // in the camera plane (see focus-rig.js).
 import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
-import { Spring } from "../../core/spring.js";
+import { Spring, SpringVec3 } from "../../core/spring.js";
 import { scene, camera, onFrame, raycast, lookTarget } from "../stage.js";
 import { holoTime, setBoost } from "./holo-material.js";
 import { Exploder } from "./explode.js";
@@ -74,6 +74,26 @@ let selected = null;
 let focusState = null;     // { scale, spin } captured at focus time, restored on unfocus
 let modelsReady = loadAllModels();
 
+/* ---------- voice-edit layers (Phase 26: natural-language editing) ----------
+   Three spring-driven layers composed over the exploder/rig each frame:
+   - partRots:  mesh -> { base, spring }  part rotation about its own center
+   - hideStates: mesh -> { spring, records }  fade to 5% / restore (never removed)
+   - modelRot:  whole-model rotation deltas applied incrementally so they
+     compose with the ambient spin and pointer orbiting                       */
+const partRots = new Map();
+const hideStates = new Map();
+const modelRot = {
+  x: new Spring(0, 55, 13), y: new Spring(0, 55, 13), z: new Spring(0, 55, 13),
+  last: { x: 0, y: 0, z: 0 },
+};
+
+function snapModelRot() {
+  for (const a of ["x", "y", "z"]) {
+    modelRot[a].snap(0);
+    modelRot.last[a] = 0;
+  }
+}
+
 /* ---------- load / close ---------- */
 async function load(id) {
   await modelsReady;
@@ -94,13 +114,19 @@ async function load(id) {
   scaleSpring.snap(HOLO_DISPLAY ? 1.25 : 1);
   lookTarget.set(HOLO_DISPLAY ? 0 : 0.8, 1.15, 0); // glance toward the pedestal
   window.toast?.("info", `Rendering ${def.name}`);
-  JBus.send("hologram.state", { object: id, exploded: false });
+  // Report the live parts list so the server's LLM translator can name-match
+  // ("move the helmet left" needs to know a Helmet exists).
+  const parts = partMeshes().slice(0, 40).map((m) => m.userData.part.name);
+  JBus.send("hologram.state", { object: id, exploded: false, parts });
   syncPanel();
 }
 
 function clearModel() {
   rig.reset();               // undim + un-drag while the materials are still alive
   if (focusState) { spin = focusState.spin; focusState = null; }
+  partRots.clear();          // edit layers die with the model (materials are
+  hideStates.clear();        // disposed below — nothing to restore)
+  snapModelRot();
   labels.clearSelection();
   hovered = selected = null;
   if (current) {
@@ -151,6 +177,12 @@ JBus.on("hologram.command", (d) => {
     case "highlight": highlightByName(d.query || ""); break;
     case "focus": focusByName(d.query || ""); break;
     case "unfocus": unfocusView(); break;
+    case "move_part": movePartCmd(d); break;
+    case "rotate_part": rotatePartCmd(d); break;
+    case "hide_part": hidePartCmd(d); break;
+    case "show_all_parts": showAllParts(); break;
+    case "rotate_model": rotateModelCmd(d); break;
+    case "reset_layout": resetLayout(); break;
   }
   syncPanel();
 });
@@ -172,6 +204,82 @@ function findPart(query) {
   return best;
 }
 
+/* ---------- position lexicon (GLB models with junky mesh names) ----------
+   When the name match fails ("helmet" vs "Object12"), score parts by where
+   their HOME centers sit in the model's bounding box: helmet -> highest
+   centered cluster, chest -> upper-center largest, left/right arm -> extreme
+   ±x at mid height, legs/boots -> lowest clusters.                          */
+const POS_KINDS = [
+  [/\b(helmet|head|face\s?plate|visor|mask|skull|crown)\b/, "head"],
+  [/\b(chest\s?plate|chest|torso|breast\s?plate|body|core|reactor|rib)\b/, "chest"],
+  [/\b(arm|hand|shoulder|gauntlet|fist|elbow|wrist)\b/, "arm"],
+  [/\b(legs?|boots?|foot|feet|thigh|knee|shin|ankle)\b/, "legs"],
+  [/\b(back|spine|rear)\b/, "back"],
+];
+
+function findPartByPosition(query) {
+  const q = (query || "").toLowerCase();
+  if (!current || !q) return null;
+  const side = /\bleft\b/.test(q) ? -1 : /\bright\b/.test(q) ? 1 : 0;
+  let kind = null;
+  for (const [re, k] of POS_KINDS) if (re.test(q)) { kind = k; break; }
+  if (!kind && !side) return null;
+
+  // Home (pre-explode, pre-drag) part centers in group-local space.
+  const entries = [];
+  for (const mesh of partMeshes()) {
+    const rec = exploder.parts.find((p) => p.mesh === mesh);
+    const c = rec ? rec.home : mesh.position;
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    const sz = mesh.geometry.boundingBox.getSize(new THREE.Vector3());
+    entries.push({ mesh, c, vol: Math.max(1e-9, sz.x * sz.y * sz.z) });
+  }
+  if (!entries.length) return null;
+
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity,
+      minZ = Infinity, maxZ = -Infinity, maxVol = 0;
+  for (const e of entries) {
+    minX = Math.min(minX, e.c.x); maxX = Math.max(maxX, e.c.x);
+    minY = Math.min(minY, e.c.y); maxY = Math.max(maxY, e.c.y);
+    minZ = Math.min(minZ, e.c.z); maxZ = Math.max(maxZ, e.c.z);
+    maxVol = Math.max(maxVol, e.vol);
+  }
+  const spanY = Math.max(1e-6, maxY - minY);
+  const midX = (minX + maxX) / 2, halfX = Math.max(1e-6, (maxX - minX) / 2);
+  const midZ = (minZ + maxZ) / 2, halfZ = Math.max(1e-6, (maxZ - minZ) / 2);
+
+  let best = null, bestScore = -Infinity;
+  for (const e of entries) {
+    const ny = (e.c.y - minY) / spanY;          // 0 bottom .. 1 top
+    const cx = (e.c.x - midX) / halfX;          // -1 left .. +1 right
+    const cz = (e.c.z - midZ) / halfZ;          // -1 back .. +1 front
+    const v = e.vol / maxVol;                   // 0 .. 1 volume rank
+    let score;
+    switch (kind) {
+      case "head":  score = ny * 2.5 + (1 - Math.abs(cx)) * 0.8 + v * 0.3; break;
+      case "chest": score = v * 2 + (1 - Math.abs(cx)) * 1.2
+                          + (1 - Math.abs(ny - 0.62)) * 1.5; break;
+      case "arm":   score = (side ? cx * side : Math.abs(cx)) * 2.5
+                          + (1 - Math.abs(ny - 0.55)); break;
+      case "legs":  score = (1 - ny) * 2.5 + (1 - Math.abs(cx)) * 0.4 + v * 0.3; break;
+      case "back":  score = -cz * 2 + v * 0.3; break;
+      default:      score = 0; break;           // side word only ("the left one")
+    }
+    if (side && kind !== "arm") score += cx * side * 1.5;
+    if (score > bestScore) { bestScore = score; best = e.mesh; }
+  }
+  return best;
+}
+
+/** Name match first, spatial lexicon as fallback — never silently null-toast. */
+function resolvePart(query) {
+  return findPart(query) || findPartByPosition(query);
+}
+
+function toastNoPart(query) {
+  window.toast?.("warn", `No part matching "${query}" in this projection.`);
+}
+
 function selectPart(mesh) {
   if (selected && selected !== mesh) {
     setBoost(selected, 0);
@@ -184,17 +292,17 @@ function selectPart(mesh) {
 
 function highlightByName(query) {
   if (!current || !query) return;
-  const best = findPart(query);
+  const best = resolvePart(query);
   if (best) selectPart(best);
-  else window.toast?.("warn", `No part matching "${query}" in this projection.`);
+  else toastNoPart(query);
 }
 
 /* ---------- focus (Tony-Stark push-in) ---------- */
 function focusByName(query) {
   if (!current) return;
-  const mesh = findPart(query);
+  const mesh = resolvePart(query);
   if (!mesh) {
-    window.toast?.("warn", `No part matching "${query}" in this projection.`);
+    toastNoPart(query);
     return;
   }
   focusPart(mesh);
@@ -227,6 +335,136 @@ function unfocusView() {
     scaleSpring.target = THREE.MathUtils.clamp(scaleSpring.target / 1.35, 0.45, 2.4);
   }
   syncPanel();
+}
+
+/* ---------- natural-language editing verbs (Phase 26) ---------- */
+function movePartCmd(d) {
+  const mesh = resolvePart(d.query);
+  if (!mesh) return toastNoPart(d.query || "?");
+  const dir = Array.isArray(d.dir) ? d.dir : [0, 0, 0];
+  const amount = Number.isFinite(d.amount) ? d.amount : 0.4;
+  rig.moveView(mesh, dir, amount);
+}
+
+function rotatePartCmd(d) {
+  const mesh = resolvePart(d.query);
+  if (!mesh) return toastNoPart(d.query || "?");
+  const axis = ["x", "y", "z"].includes(d.axis) ? d.axis : "y";
+  const deg = Number.isFinite(d.degrees) ? d.degrees : 90;
+  let r = partRots.get(mesh);
+  if (!r) {
+    r = {
+      base: { x: mesh.rotation.x, y: mesh.rotation.y, z: mesh.rotation.z },
+      spring: new SpringVec3(0, 0, 0, 55, 13),
+    };
+    partRots.set(mesh, r);
+  }
+  r.spring[axis].target += THREE.MathUtils.degToRad(deg);
+}
+
+function hidePartCmd(d) {
+  const mesh = resolvePart(d.query);
+  if (!mesh) return toastNoPart(d.query || "?");
+  let h = hideStates.get(mesh);
+  if (!h) {
+    // Snapshot every material's real value once; the fade multiplies it so a
+    // dimmed part hides FROM its dim level and restores to it exactly.
+    const records = [];
+    mesh.traverse((o) => {
+      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of mats) {
+        if (m.uniforms?.uBoost) {
+          records.push({ mat: m, kind: "boost", prev: m.uniforms.uBoost.value });
+        } else if (typeof m.opacity === "number") {
+          records.push({ mat: m, kind: "opacity", prev: m.opacity });
+        }
+      }
+    });
+    h = { spring: new Spring(1, 55, 13), records };
+    hideStates.set(mesh, h);
+  }
+  h.spring.target = 0.05; // fade, never remove — the mesh stays pickable
+  if (selected === mesh) selectPart(null);
+  if (hovered === mesh) hovered = null;
+}
+
+function showAllParts() {
+  for (const h of hideStates.values()) h.spring.target = 1;
+}
+
+function rotateModelCmd(d) {
+  if (d.face) {
+    // "Face me": hold the spin and spring the mount rotation back to zero —
+    // via the SHORTEST arc (a long ambient spin leaves y many turns deep).
+    spin = false;
+    for (const a of ["x", "y", "z"]) {
+      const norm = THREE.MathUtils.euclideanModulo(
+        mount.rotation[a] + Math.PI, Math.PI * 2) - Math.PI;
+      modelRot[a].target = modelRot[a].value - norm;
+    }
+    return;
+  }
+  const axis = ["x", "y", "z"].includes(d.axis) ? d.axis : "y";
+  const deg = Number.isFinite(d.degrees) ? d.degrees : 45;
+  modelRot[axis].target += THREE.MathUtils.degToRad(deg);
+}
+
+/** One command back to pristine: moves, rotations, hides, explode, focus. */
+function resetLayout() {
+  exploder.amount = 0;
+  rig.releaseDrags();
+  unfocusView();
+  selectPart(null);
+  for (const r of partRots.values()) r.spring.setTarget(0, 0, 0);
+  for (const h of hideStates.values()) h.spring.target = 1;
+  // Level the model (keep y — the ambient spin owns it).
+  for (const a of ["x", "z"]) {
+    modelRot[a].target = modelRot[a].value - mount.rotation[a];
+  }
+}
+
+/** Per-frame edit-layer springs — runs AFTER exploder + rig so part rotation
+ *  and hide fades compose over their absolute position writes. */
+function updateEditLayers(dt) {
+  for (const a of ["x", "y", "z"]) {
+    const s = modelRot[a];
+    s.update(dt);
+    const delta = s.value - modelRot.last[a];
+    modelRot.last[a] = s.value;
+    if (delta) mount.rotation[a] += delta;
+  }
+  for (const [mesh, r] of partRots) {
+    r.spring.update(dt);
+    mesh.rotation.set(
+      r.base.x + r.spring.x.value,
+      r.base.y + r.spring.y.value,
+      r.base.z + r.spring.z.value
+    );
+    const sp = r.spring;
+    if (sp.x.settled && sp.y.settled && sp.z.settled &&
+        !sp.x.target && !sp.y.target && !sp.z.target) {
+      partRots.delete(mesh); // back at base — hand rotation back to animate()
+    }
+  }
+  for (const [mesh, h] of hideStates) {
+    h.spring.update(dt);
+    const vis = THREE.MathUtils.clamp(h.spring.value, 0.03, 1);
+    for (const rec of h.records) {
+      if (rec.kind === "boost") {
+        // shader alpha multiplier is (1 + uBoost*1.2): scale it by vis.
+        rec.mat.uniforms.uBoost.value = ((1 + rec.prev * 1.2) * vis - 1) / 1.2;
+      } else {
+        rec.mat.opacity = rec.prev * vis;
+      }
+    }
+    if (h.spring.target === 1 && h.spring.settled) {
+      for (const rec of h.records) {
+        if (rec.kind === "boost") rec.mat.uniforms.uBoost.value = rec.prev;
+        else rec.mat.opacity = rec.prev;
+      }
+      hideStates.delete(mesh); // fully restored — stop overwriting materials
+    }
+  }
 }
 
 /* ---------- gestures (local events; destructive actions impossible) ---------- */
@@ -388,6 +626,7 @@ onFrame((dt, t) => {
     mp.needsUpdate = true;
   }
   rig.update(dt); // AFTER the exploder: drags compose, focus glide tracks
+  updateEditLayers(dt); // voice edits last — they win over dim/boost writes
   labels.update();
 });
 
