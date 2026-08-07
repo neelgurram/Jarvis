@@ -94,6 +94,19 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="JARVIS", lifespan=lifespan)
 
 
+@app.middleware("http")
+async def cache_policy(request: Request, call_next):
+    """App code must revalidate on every load (updates land instantly);
+    the vendored libraries are immutable-ish and cache for a week."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith(("/vendor/", "/assets/")):
+        response.headers["Cache-Control"] = "public, max-age=604800"
+    elif path.startswith(("/js/", "/css/")) or path in ("/", "/hologram", "/sw.js", "/index.html"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
+
 @app.get("/api/health")
 async def health():
     return {"status": "online", "name": "JARVIS"}
