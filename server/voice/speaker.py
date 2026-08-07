@@ -58,6 +58,18 @@ class PiperSpeaker:
         self._bus = bus
         self._voice = PiperVoice.load(str(voice_path))
         self._samplerate = int(self._voice.config.sample_rate)
+        # Speaking pace (Phase 23 naturalness): length_scale = 1/speed.
+        self._syn_config = None
+        try:
+            from piper import SynthesisConfig
+
+            from ..config import settings
+
+            self._syn_config = SynthesisConfig(
+                length_scale=1.0 / max(0.5, settings.voice_speed)
+            )
+        except Exception:
+            log.info("SynthesisConfig unavailable — default Piper pacing")
         self._output_device = output_device
         self._queue: queue.Queue = queue.Queue()
         self._stop_flag = threading.Event()
@@ -150,10 +162,19 @@ class PiperSpeaker:
     def _synthesize(self, sentence: str):
         """Yield int16 numpy arrays; supports piper 1.3 and 1.2 APIs."""
         try:  # piper >= 1.3: synthesize() yields AudioChunk objects
-            for chunk in self._voice.synthesize(sentence):
+            gen = (
+                self._voice.synthesize(sentence, syn_config=self._syn_config)
+                if self._syn_config is not None
+                else self._voice.synthesize(sentence)
+            )
+            for chunk in gen:
                 yield np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16)
             return
         except AttributeError:
             pass
+        except TypeError:  # older synthesize() without syn_config kwarg
+            for chunk in self._voice.synthesize(sentence):
+                yield np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16)
+            return
         for raw in self._voice.synthesize_stream_raw(sentence):  # piper 1.2
             yield np.frombuffer(raw, dtype=np.int16)

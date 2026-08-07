@@ -57,6 +57,8 @@ class Settings:
     max_utterance_s: float = 15.0
     followup_window_s: float = float(os.getenv("JARVIS_FOLLOWUP_S", "12.0"))
     piper_voice: str = os.getenv("JARVIS_PIPER_VOICE", "en_GB-alan-medium")
+    # >1.0 = faster speech. Piper's length_scale is the inverse of this.
+    voice_speed: float = float(os.getenv("JARVIS_VOICE_SPEED", "1.15"))
     voices_dir: Path = field(default_factory=lambda: DATA_DIR / "voices")
     audio_input_device: str = os.getenv("JARVIS_AUDIO_IN", "")
     audio_output_device: str = os.getenv("JARVIS_AUDIO_OUT", "")

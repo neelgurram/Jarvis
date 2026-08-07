@@ -7,7 +7,8 @@
 import { JBus } from "./bus.js";
 
 let voiceMode = { stt: "browser", tts: "browser", wake: false };
-JBus.on("voice.mode", (d) => { voiceMode = { ...voiceMode, ...d }; });
+let modeKnown = false; // until the server declares, assume Piper might be live
+JBus.on("voice.mode", (d) => { voiceMode = { ...voiceMode, ...d }; modeKnown = true; });
 
 const PREFERRED = ["Google UK English Male", "Ryan", "George", "Daniel", "UK English Male"];
 let cachedVoice = null;
@@ -50,12 +51,20 @@ export function speak(text) {
 
 export function stop() { speechSynthesis.cancel(); }
 
-JBus.on("chat.reply", (d) => {
-  if (d?.speak && voiceMode.tts !== "local") speak(d.text);
-});
-JBus.on("chat.ack", (d) => {
-  if (d?.speak && voiceMode.tts !== "local") speak(d.text);
-});
+function maybeSpeak(d) {
+  if (!d?.speak) return;
+  const go = () => {
+    if (voiceMode.tts === "local") return; // Piper owns the voice — stay silent
+    stop(); // never talk over a previous reply
+    speak(d.text);
+  };
+  // Startup race guard: a reply can beat voice.mode to the client. If the mode
+  // is still unknown, wait briefly — double-voicing is worse than 700ms delay.
+  if (modeKnown) go();
+  else setTimeout(go, 700);
+}
+JBus.on("chat.reply", maybeSpeak);
+JBus.on("chat.ack", maybeSpeak);
 // Interruption rule: any new user input silences him immediately.
 JBus.on("user.sent", stop);
 
