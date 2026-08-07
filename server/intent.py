@@ -113,22 +113,40 @@ class Intent:
     wants_style_clone: bool = False
 
 
+# Interrogatives are ALWAYS questions, even when they contain action verbs
+# ("why did you project..."). Polite requests ("can you show me...") are
+# commands, not questions.
+_QUESTION_RE = re.compile(
+    r"^\s*(why|what|how come|when|where|who|did you|didn't you|do you|are you|"
+    r"is that|was that|explain why)\b",
+    re.I,
+)
+_REQUEST_RE = re.compile(r"^\s*(can|could|would|will) you\b", re.I)
+
+
 def classify(text: str) -> Intent:
     t = text.lower().strip()
     intent = Intent()
 
+    # A question ABOUT something is not a command to summon it: "why did you
+    # project a desktop hologram?" must reach the brain, not the switchboard.
+    is_question = bool(_QUESTION_RE.match(t)) and not _REQUEST_RE.match(t)
+
     for module, keywords in MODULE_KEYWORDS.items():
         if any(k in t for k in keywords):
+            if is_question and module in ("hologram", "whiteboard", "smarthome", "lab"):
+                continue
             intent.modules.append(module)
 
-    for obj_id, aliases in OBJECT_LIBRARY.items():
-        if any(a in t for a in aliases):
-            intent.hologram_object = obj_id
-            if "hologram" not in intent.modules and any(
-                k in t for k in ["show", "hologram", "3d", "teach", "explain", "look at"]
-            ):
-                intent.modules.append("hologram")
-            break
+    if not is_question:
+        for obj_id, aliases in OBJECT_LIBRARY.items():
+            if any(a in t for a in aliases):
+                intent.hologram_object = obj_id
+                if "hologram" not in intent.modules and any(
+                    k in t for k in ["show", "hologram", "3d", "teach", "explain", "look at"]
+                ):
+                    intent.modules.append("hologram")
+                break
 
     # "Teach me X" opens the full teaching stack (plan Phase 22 compound flow).
     if "tutor" in intent.modules and intent.hologram_object:

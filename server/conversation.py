@@ -211,6 +211,13 @@ async def on_chat_user(topic: str, data) -> None:
 
     # Assemble context: persona + durable memory + style profile when asked.
     messages = [{"role": "system", "content": persona.SYSTEM_PROMPT}]
+    if _holo["object"]:
+        messages.append({
+            "role": "system",
+            "content": f"A hologram of the {_holo['object'].replace('_', ' ')} "
+                       "is currently projected on the display. If asked why, it "
+                       "was requested earlier by voice.",
+        })
     if memory:
         facts = memory.context_block(session)
         if facts:
