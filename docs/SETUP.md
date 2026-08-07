@@ -1,5 +1,20 @@
 # JARVIS Setup
 
+## 0. Run as a desktop app (no browser, no localhost typing)
+
+Double-click **JARVIS** on your desktop. It silently boots the host if it isn't
+running, then opens JARVIS in its own chromeless window with its own taskbar
+entry — no address bar, no tabs. (The launcher is `JARVIS.bat`; the shortcut
+wraps it via `scripts/launch_silent.vbs` so no console ever flashes.)
+
+- Closing the window leaves the host (and his ears) running in the background —
+  he still answers "Hey Jarvis" with no window open. To fully stop him:
+  say *"Jarvis, shut down"* (sleeps the mic) or end `python.exe` in Task Manager.
+- Start JARVIS automatically at login: press `Win+R`, type `shell:startup`,
+  and copy the desktop shortcut in there.
+- Alternative: in Edge/Chrome at `http://localhost:8020` use **⋯ → Apps →
+  Install JARVIS** for a PWA install that behaves the same way.
+
 ## 1. Base (required, ~1 minute)
 
 ```powershell
