@@ -284,7 +284,7 @@ window.Panels?.register({
           border:1px solid var(--a-border);color:var(--text);border-radius:4px;
           font-family:var(--f-ui);font-size:14px;padding:0 8px;"></select>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="holo-btn" id="holo-explode">EXPLODE</button>
+          <button class="holo-btn" id="holo-explode">EXPAND</button>
           <button class="holo-btn" id="holo-spin">SPIN</button>
           <button class="holo-btn" id="holo-gestures">GESTURES</button>
           ${HOLO_DISPLAY ? "" : '<button class="holo-btn" id="holo-window" title="Open the dedicated projection screen (drag to a second monitor)">DISPLAY ⧉</button>'}
@@ -322,7 +322,7 @@ function syncPanel() {
   if (!panelBody) return;
   const ex = panelBody.querySelector("#holo-explode");
   const sp = panelBody.querySelector("#holo-spin");
-  if (ex) { ex.textContent = exploder.amount > 0.5 ? "ASSEMBLE" : "EXPLODE"; }
+  if (ex) { ex.textContent = exploder.amount > 0.5 ? "ASSEMBLE" : "EXPAND"; }
   if (sp) sp.classList.toggle("active", spin);
   const sel = panelBody.querySelector("#holo-select");
   if (sel && current) sel.value = current.id;

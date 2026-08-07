@@ -59,9 +59,10 @@ RISK_PATTERNS = {
 
 # --- voice control of the live hologram (Phase 12: "work with it") ----------
 _HOLO_PATTERNS: list[tuple[str, str, dict, str]] = [
-    (r"\b(explode|blow .{0,12}apart|take .{0,12}apart|open it up|exploded view)\b",
-     "hologram.explode", {}, "Exploding the assembly, sir."),
-    (r"\b(reassemble|put .{0,16}(back together|together)|close it up)\b",
+    (r"\b(expand|explode|blow .{0,12}apart|take .{0,12}apart|open it up|"
+     r"spread it (out|apart)|expanded view)\b",
+     "hologram.explode", {}, "Expanding the assembly, sir."),
+    (r"\b(reassemble|collapse|put .{0,16}(back together|together)|close it up)\b",
      "hologram.reassemble", {}, "Reassembling."),
     (r"\b(stop|freeze|pause).{0,12}(spinn?|rotat)|\b(spinn?|rotat).{0,10}(stop|off)\b",
      "hologram.command", {"action": "spin_toggle"}, "Rotation toggled, sir."),

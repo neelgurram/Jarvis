@@ -12,7 +12,7 @@ const layer = document.getElementById("hud-layer");
 
 /* ---------- Section 7 gesture table ---------- */
 const GESTURES = [
-  { glyph: "✋", name: "OPEN PALM", holo: "Explode preview", board: "Open tools",
+  { glyph: "✋", name: "OPEN PALM", holo: "Expand preview", board: "Open tools",
     keys: ["open_palm", "palm", "palm_open", "explode"] },
   { glyph: "✊", name: "CLOSED FIST", holo: "Reassemble", board: "Dismiss",
     keys: ["closed_fist", "fist", "reassemble"] },
