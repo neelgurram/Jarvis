@@ -26,6 +26,20 @@ class AppWindowLauncher:
         self._last_launch = 0.0
         self._last_hint = 0.0
         bus.subscribe("voice.wake", self._on_wake)
+        bus.subscribe("ui.summon", self._on_summon)
+
+    async def _on_summon(self, topic, data) -> None:
+        """Explicit 'open the display' — always raises a window (10s cooldown),
+        even when a lost/hidden one is technically connected."""
+        now = time.monotonic()
+        if now - self._last_launch < 10:
+            return
+        self._last_launch = now
+        try:
+            subprocess.Popen(_APP_CMD, shell=True)
+            log.info("display summoned by spoken command")
+        except Exception:
+            log.exception("failed to launch app window")
 
     async def _on_wake(self, topic, data) -> None:
         from .main import hub

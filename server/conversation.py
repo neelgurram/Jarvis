@@ -7,6 +7,7 @@ acknowledgment ("On it, sir.") before the full answer arrives.
 from __future__ import annotations
 
 import logging
+import re
 
 from . import persona
 from .event_bus import bus
@@ -29,6 +30,21 @@ async def on_chat_user(topic: str, data) -> None:
     text = (data or {}).get("text", "").strip()
     session = (data or {}).get("session", "default")
     if not text:
+        return
+
+    # "Pull up the app / open the display" — a real action, never an LLM
+    # promise. Forces a window up even if one is lost behind other windows.
+    if re.search(
+        r"\b(open|pull up|bring up|show|launch)\b.{0,12}\b(app|display|portal|"
+        r"screen|interface|window|hub|ui)\b",
+        text, re.I,
+    ):
+        await bus.publish("ui.summon", {"force": True})
+        reply = "On screen now, sir."
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "system"})
         return
 
     # Voice control of the live projection — "explode it", "zoom in",
