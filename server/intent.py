@@ -68,8 +68,9 @@ _HOLO_PATTERNS: list[tuple[str, str, dict, str]] = [
      "hologram.command", {"action": "spin_toggle"}, "Rotation toggled, sir."),
     (r"\bzoom in\b|\b(bigger|larger|scale .{0,6}up|enlarge)\b",
      "hologram.command", {"action": "zoom", "factor": 1.35}, "Enlarging."),
-    (r"\bzoom out\b|\b(smaller|scale .{0,6}down|shrink)\b",
-     "hologram.command", {"action": "zoom", "factor": 0.74}, "Reducing."),
+    (r"\bzoom out\b|\b(smaller|scale .{0,6}down|shrink)\b|\bshow (me )?everything\b|"
+     r"\b(reset|back) .{0,8}view\b",
+     "hologram.command", {"action": "unfocus"}, "Widening the view, sir."),
     (r"\b(next) (model|object|one)\b", "hologram.command", {"action": "cycle", "dirn": 1},
      "Next projection."),
     (r"\b(previous|last) (model|object|one)\b", "hologram.command",
@@ -79,6 +80,11 @@ _HOLO_PATTERNS: list[tuple[str, str, dict, str]] = [
     (r"\b(spin|rotate) (it|the (model|hologram|projection))\b",
      "hologram.command", {"action": "spin_on"}, "Rotating."),
 ]
+
+_HOLO_FOCUS = re.compile(
+    r"\b(?:focus(?: in)? on|zoom in(?:to)? (?:on )?|center on|isolate)\s*"
+    r"(?:the |that )?(?P<query>[a-z0-9][a-z0-9 \-]{1,32}?)\s*$"
+)
 
 _HOLO_HIGHLIGHT = re.compile(
     r"\b(?:highlight|point (?:at|to)|select|focus on|show me)\s+(?:the\s+)?"
@@ -93,6 +99,11 @@ def hologram_command(text: str, holo_active: bool) -> tuple[str, dict, str] | No
         if re.search(pattern, t):
             return topic, dict(data), reply
     if holo_active:
+        m = _HOLO_FOCUS.search(t)
+        if m:
+            q = m.group("query").strip()
+            return ("hologram.command", {"action": "focus", "query": q},
+                    f"Focusing on the {q}, sir.")
         m = _HOLO_HIGHLIGHT.search(t)
         if m:
             query = m.group("query").strip()
@@ -126,6 +137,14 @@ _QUESTION_RE = re.compile(
 )
 _REQUEST_RE = re.compile(r"^\s*(can|could|would|will) you\b", re.I)
 
+# Verbs that mean "put it on screen". Without one of these, an object name is
+# just conversation.
+_PROJECT_VERB_RE = re.compile(
+    r"\b(show|pull up|project|display|bring up|put up|load up|render|"
+    r"open|teach me|draw|sketch|give me a look)\b",
+    re.I,
+)
+
 
 def classify(text: str) -> Intent:
     t = text.lower().strip()
@@ -134,20 +153,23 @@ def classify(text: str) -> Intent:
     # A question ABOUT something is not a command to summon it: "why did you
     # project a desktop hologram?" must reach the brain, not the switchboard.
     is_question = bool(_QUESTION_RE.match(t)) and not _REQUEST_RE.match(t)
+    # MENTIONING an object is not a command either ("the iron man suit looks
+    # bad") — summoning requires an explicit projection verb.
+    wants_projection = bool(_PROJECT_VERB_RE.search(t)) and not is_question
 
     for module, keywords in MODULE_KEYWORDS.items():
         if any(k in t for k in keywords):
-            if is_question and module in ("hologram", "whiteboard", "smarthome", "lab"):
+            if module in ("hologram", "whiteboard") and not wants_projection:
+                continue
+            if is_question and module in ("smarthome", "lab"):
                 continue
             intent.modules.append(module)
 
-    if not is_question:
+    if wants_projection:
         for obj_id, aliases in OBJECT_LIBRARY.items():
             if any(a in t for a in aliases):
                 intent.hologram_object = obj_id
-                if "hologram" not in intent.modules and any(
-                    k in t for k in ["show", "hologram", "3d", "teach", "explain", "look at"]
-                ):
+                if "hologram" not in intent.modules:
                     intent.modules.append("hologram")
                 break
 
