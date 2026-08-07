@@ -25,6 +25,9 @@ const EDGE_TRI_LIMIT = 20000;      // skip EdgesGeometry on very dense meshes
  * Read /assets/models/custom/index.json and register one hologram model per
  * entry: {"models":[{"id":"katana","name":"Katana","file":"katana.glb","scale":1}]}.
  * Missing or malformed index -> silently nothing (custom models are optional).
+ * An entry whose id matches a built-in (e.g. "ironman") REPLACES the
+ * procedural build — index.json is user-controlled, so a dropped-in real
+ * asset intentionally wins over the generated stand-in.
  */
 export async function discoverGltfModels() {
   let entries = null;
@@ -40,12 +43,16 @@ export async function discoverGltfModels() {
   }
   if (!entries) return;
 
+  const claimed = new Set(); // first index entry per id wins; later dupes skip
   for (const e of entries) {
     try {
       if (!e || typeof e.id !== "string" || typeof e.file !== "string") continue;
       const id = e.id.trim();
       const file = e.file.trim();
-      if (!id || !file || MODELS.has(id)) continue; // never shadow built-ins
+      if (!id || !file || claimed.has(id)) continue;
+      claimed.add(id);
+      // registerModel overwrites any same-id built-in: a real .glb dropped in
+      // by the user deliberately replaces the procedural version of that model.
       const name =
         (typeof e.name === "string" && e.name.trim()) || humanize(id, 0);
       const scale = Number.isFinite(e.scale) && e.scale > 0 ? e.scale : 1;
@@ -154,6 +161,9 @@ function hologramize(g, source, entry, displayName) {
 
   const meshes = [];
   source.traverse((o) => {
+    // Effect meshes (repulsor beams, muzzle flashes) baked into posed models
+    // read as mid-combat — never hologramize them.
+    if (/beam|muzzle|blast|effect|fx\b/i.test(o.name || "")) return;
     if (o.isMesh && o.geometry?.attributes?.position) meshes.push(o);
   });
   if (!meshes.length) throw new Error("no meshes");
@@ -169,10 +179,6 @@ function hologramize(g, source, entry, displayName) {
   const sizeN = box.getSize(new THREE.Vector3()).multiplyScalar(s);
 
   // ---- rank meshes by world-space bbox volume ----
-  const totalVol = Math.max(
-    1e-12,
-    (box.max.x - box.min.x) * (box.max.y - box.min.y) * (box.max.z - box.min.z)
-  );
   const ranked = meshes.map((mesh) => {
     const b = new THREE.Box3().setFromObject(mesh);
     const sz = b.getSize(new THREE.Vector3());
@@ -184,8 +190,12 @@ function hologramize(g, source, entry, displayName) {
   });
   ranked.sort((a, b) => b.volume - a.volume);
 
+  // "Tiny" is judged against the LARGEST mesh, not the whole-model bbox: a
+  // spread pose (arms out) inflates the model bbox and would wrongly demote
+  // real parts like a helmet or hand to decoration.
+  const largestVol = ranked[0]?.volume || 1e-12;
   let majors = ranked.filter(
-    (r, i) => i < MAX_SELECTABLE_PARTS && r.volume >= totalVol * TINY_VOLUME_FRACTION
+    (r, i) => i < MAX_SELECTABLE_PARTS && r.volume >= largestVol * TINY_VOLUME_FRACTION
   );
   if (!majors.length) majors = ranked.slice(0, MAX_SELECTABLE_PARTS);
   const majorSet = new Set(majors.map((r) => r.mesh));

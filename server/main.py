@@ -31,6 +31,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .config import CLIENT_DIR, settings
 from .event_bus import bus
+from .image_holo import router as image_holo_router
 
 from .config import DATA_DIR as _DATA_DIR
 
@@ -101,6 +102,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="JARVIS", lifespan=lifespan)
+app.include_router(image_holo_router)  # image -> hologram (drop/paste pipeline)
 
 
 @app.middleware("http")

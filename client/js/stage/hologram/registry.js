@@ -4,6 +4,7 @@
 // Missing model files skip cleanly; the viewer lists whatever registered.
 
 import { discoverGltfModels } from "./gltf-models.js";
+import { discoverImageModels } from "./image-models.js";
 
 export const MODELS = new Map();
 
@@ -25,5 +26,6 @@ export async function loadAllModels() {
     )
   );
   await discoverGltfModels().catch(() => {}); // drop-in .glb assets (Phase 13)
+  await discoverImageModels().catch(() => {}); // dropped/pasted images (Phase 25)
   return MODELS;
 }

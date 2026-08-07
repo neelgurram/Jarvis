@@ -91,3 +91,22 @@ highlighting ("highlight the blade") works like on any built-in model.
 - **Everything is one giant part** — the GLB is a single merged mesh. Split
   it in Blender (`Edit Mode → P → By Loose Parts`) and re-export if you want
   per-part selection and a good explode.
+
+## Images to holograms (drop or paste a photo)
+
+No `.glb` needed: **drag any image onto the JARVIS window** (or press
+`Ctrl+V` with an image on the clipboard). JARVIS removes the background
+locally with [rembg](https://github.com/danielgatis/rembg), crops to the
+subject, and projects the cutout as a layered holographic plane — cyan-tinted,
+with ghost copies behind it for depth, the schematic frame, and a name tag.
+The projection appears on every connected display at once.
+
+- **Enable background removal once:** `pip install -r requirements-image.txt`.
+  The first image downloads the u2net model (~170 MB) to `~/.u2net`; later
+  images take a few seconds each. Without rembg the feature still works — the
+  raw image projects un-cut and the toast says so.
+- Processed PNGs land in `client/assets/models/images/` and are listed in
+  `index.json` there; each registers as model id `img:<slug>` and shows up in
+  the HOLOGRAM panel dropdown under the image's name. Re-dropping a file with
+  the same name replaces its hologram.
+- Everything stays on your machine — the image never leaves the host.

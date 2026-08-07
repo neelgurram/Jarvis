@@ -1,12 +1,16 @@
-// Hologram viewer (Phases 11-13) — the pedestal lives ON the stage; the
+// Hologram viewer (Phases 11-14) — the pedestal lives ON the stage; the
 // "HOLOGRAM" panel is a compact control card. Voice: "show me a <object>"
-// fires hologram.load via the server intent switchboard.
+// fires hologram.load via the server intent switchboard. Phase 14 adds the
+// Tony-Stark camera work: "focus on the crankshaft" glides the part to the
+// pedestal focal point, dims the rest to 30%, and lets you drag parts around
+// in the camera plane (see focus-rig.js).
 import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
 import { Spring } from "../../core/spring.js";
-import { scene, onFrame, raycast, lookTarget } from "../stage.js";
+import { scene, camera, onFrame, raycast, lookTarget } from "../stage.js";
 import { holoTime, setBoost } from "./holo-material.js";
 import { Exploder } from "./explode.js";
+import { FocusRig } from "./focus-rig.js";
 import { MODELS, loadAllModels, MODEL_IDS } from "./registry.js";
 import * as labels from "./labels.js";
 
@@ -52,12 +56,14 @@ const motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({
 root.add(motes);
 
 // model mount
+const MOUNT_HOME = new THREE.Vector3(0, 1.3, 0); // pedestal focal point (root space)
 const mount = new THREE.Group();
-mount.position.y = 1.3;
+mount.position.copy(MOUNT_HOME);
 root.add(mount);
 
 /* ---------- state ---------- */
 const exploder = new Exploder();
+const rig = new FocusRig({ mount, mountHome: MOUNT_HOME, exploder, camera });
 const scaleSpring = new Spring(1, 60, 14);
 const appearSpring = new Spring(0, 55, 13);
 let current = null;        // { id, name, group, animate }
@@ -65,6 +71,7 @@ let spin = true;
 let frozen = false;
 let hovered = null;
 let selected = null;
+let focusState = null;     // { scale, spin } captured at focus time, restored on unfocus
 let modelsReady = loadAllModels();
 
 /* ---------- load / close ---------- */
@@ -92,6 +99,8 @@ async function load(id) {
 }
 
 function clearModel() {
+  rig.reset();               // undim + un-drag while the materials are still alive
+  if (focusState) { spin = focusState.spin; focusState = null; }
   labels.clearSelection();
   hovered = selected = null;
   if (current) {
@@ -121,9 +130,13 @@ JBus.on("hologram.load", (d) => {
   }
 });
 JBus.on("hologram.explode", () => { exploder.amount = 1; syncPanel(); });
-JBus.on("hologram.reassemble", () => { exploder.amount = 0; syncPanel(); });
+JBus.on("hologram.reassemble", () => {
+  exploder.amount = 0;
+  rig.releaseDrags(); // dragged parts spring home with the assembly
+  syncPanel();
+});
 
-// Voice control of the live projection ("zoom in", "highlight the crankshaft").
+// Voice control of the live projection ("zoom in", "focus on the crankshaft").
 JBus.on("hologram.command", (d) => {
   if (!d?.action) return;
   switch (d.action) {
@@ -136,13 +149,16 @@ JBus.on("hologram.command", (d) => {
     case "cycle": cycle(d.dirn || 1); break;
     case "close": window.Panels?.close("hologram"); break;
     case "highlight": highlightByName(d.query || ""); break;
+    case "focus": focusByName(d.query || ""); break;
+    case "unfocus": unfocusView(); break;
   }
   syncPanel();
 });
 
-function highlightByName(query) {
-  if (!current || !query) return;
-  const q = query.toLowerCase();
+/* ---------- part matching / selection ---------- */
+function findPart(query) {
+  const q = (query || "").toLowerCase().trim();
+  if (!current || !q) return null;
   let best = null, bestScore = 0;
   for (const mesh of partMeshes()) {
     const name = mesh.userData.part.name.toLowerCase();
@@ -153,13 +169,64 @@ function highlightByName(query) {
     else if (q.split(/\s+/).some((w) => w.length > 2 && name.includes(w))) score = 1;
     if (score > bestScore) { bestScore = score; best = mesh; }
   }
-  if (best) {
-    selected = best;
-    labels.select(best);
-    setBoost(best, 1);
-  } else {
-    window.toast?.("warn", `No part matching "${query}" in this projection.`);
+  return best;
+}
+
+function selectPart(mesh) {
+  if (selected && selected !== mesh) {
+    setBoost(selected, 0);
+    rig.redim(selected); // if it belongs to the dimmed crowd, keep it dim
   }
+  selected = mesh;
+  labels.select(mesh);
+  if (mesh) setBoost(mesh, 1);
+}
+
+function highlightByName(query) {
+  if (!current || !query) return;
+  const best = findPart(query);
+  if (best) selectPart(best);
+  else window.toast?.("warn", `No part matching "${query}" in this projection.`);
+}
+
+/* ---------- focus (Tony-Stark push-in) ---------- */
+function focusByName(query) {
+  if (!current) return;
+  const mesh = findPart(query);
+  if (!mesh) {
+    window.toast?.("warn", `No part matching "${query}" in this projection.`);
+    return;
+  }
+  focusPart(mesh);
+}
+
+function focusPart(mesh) {
+  if (!current || !mesh) return;
+  if (!focusState) focusState = { scale: scaleSpring.target, spin };
+  spin = false; // hold the model steady while we push in
+  scaleSpring.target = THREE.MathUtils.clamp(focusState.scale * 1.8, 0.45, 2.4);
+  // Reset the old selection's boost BEFORE the dim snapshot so a stale
+  // boost value never gets baked into the restore state.
+  if (selected && selected !== mesh) setBoost(selected, 0);
+  rig.focus(mesh, current.group);
+  selectPart(mesh);
+  syncPanel();
+}
+
+function unfocusView() {
+  if (rig.active) {
+    rig.unfocus();
+    if (focusState) {
+      scaleSpring.target = focusState.scale;
+      spin = focusState.spin;
+      focusState = null;
+    }
+    if (selected) setBoost(selected, 1); // survive the dim restore
+  } else if (current) {
+    // No focus in effect: "zoom out" / "show me everything" just scales down.
+    scaleSpring.target = THREE.MathUtils.clamp(scaleSpring.target / 1.35, 0.45, 2.4);
+  }
+  syncPanel();
 }
 
 /* ---------- gestures (local events; destructive actions impossible) ---------- */
@@ -167,11 +234,18 @@ JBus.on("gesture.action", (g) => {
   if (!current) return;
   switch (g.name) {
     case "explode": exploder.amount = 1; break;
-    case "fist": exploder.amount = 0; break;
+    case "fist":
+      exploder.amount = 0;
+      rig.releaseDrags(); // fist also sends dragged parts home
+      break;
     case "pinch_move":
-      mount.rotation.y += (g.dx || 0) * 3.2;
-      mount.rotation.x = THREE.MathUtils.clamp(
-        mount.rotation.x + (g.dy || 0) * 2.0, -0.7, 0.7);
+      if (selected) {
+        rig.nudgeScreen(selected, g.dx || 0, g.dy || 0); // move the part, movie-style
+      } else {
+        mount.rotation.y += (g.dx || 0) * 3.2;
+        mount.rotation.x = THREE.MathUtils.clamp(
+          mount.rotation.x + (g.dy || 0) * 2.0, -0.7, 0.7);
+      }
       break;
     case "spread":
       scaleSpring.target = THREE.MathUtils.clamp(
@@ -202,28 +276,59 @@ function partMeshes() {
   return out;
 }
 
+/** Climb from any raycast hit (edge lines included) to its part mesh. */
+function partOf(obj) {
+  for (let o = obj; o; o = o.parent) {
+    if (o.isMesh && o.userData?.part) return o;
+  }
+  return null;
+}
+
+/** First part under the pointer: { mesh, point } | null. */
+function pickPart(clientX, clientY) {
+  if (!current) return null;
+  const hits = raycast(clientX, clientY, partMeshes());
+  for (const h of hits) {
+    const mesh = partOf(h.object);
+    if (mesh) return { mesh, point: h.point };
+  }
+  return null;
+}
+
 function pickAt(clientX, clientY, isSelect) {
   if (!current) return;
-  const hits = raycast(clientX, clientY, partMeshes());
-  const mesh = hits.length ? hits[0].object : null;
+  const mesh = pickPart(clientX, clientY)?.mesh || null;
   if (isSelect) {
-    selected = mesh;
-    labels.select(mesh);
-    if (mesh) setBoost(mesh, 1);
+    selectPart(mesh);
   } else {
-    if (hovered && hovered !== selected) setBoost(hovered, 0);
+    if (hovered && hovered !== selected) {
+      setBoost(hovered, 0);
+      rig.redim(hovered); // dimmed parts return to dim, not to full
+    }
     hovered = mesh;
-    if (mesh && mesh !== selected) setBoost(mesh, 0.5);
+    if (mesh && mesh !== selected && !rig.isDimmed(mesh)) setBoost(mesh, 0.5);
     labels.showHover(mesh, clientX, clientY - 14);
   }
 }
 
 const canvas = document.getElementById("stage-canvas");
+
+// Pointer-drag state: grabbing the SELECTED part moves it in the camera
+// plane; anywhere else orbit-rotates the model as before.
+let dragging = false, lastX = 0, lastY = 0, dragTravel = 0, suppressClick = false;
+
 canvas.addEventListener("pointermove", (e) => {
   if (root.visible) pickAt(e.clientX, e.clientY, false);
 });
 canvas.addEventListener("click", (e) => {
+  if (suppressClick) { suppressClick = false; return; }
   if (root.visible) pickAt(e.clientX, e.clientY, true);
+});
+canvas.addEventListener("dblclick", (e) => {
+  if (!root.visible || !current) return;
+  const hit = pickPart(e.clientX, e.clientY);
+  if (hit) focusPart(hit.mesh);          // double-click a part: focus it
+  else if (rig.active) unfocusView();    // double-click empty space: widen out
 });
 canvas.addEventListener("wheel", (e) => {
   if (!root.visible || !current) return;
@@ -231,20 +336,37 @@ canvas.addEventListener("wheel", (e) => {
     scaleSpring.target * (e.deltaY > 0 ? 0.92 : 1.08), 0.45, 2.4);
 }, { passive: true });
 
-// drag rotate (mouse fallback for the pinch gesture)
-let dragging = false, lastX = 0, lastY = 0;
 canvas.addEventListener("pointerdown", (e) => {
   if (!root.visible || !current) return;
-  dragging = true; lastX = e.clientX; lastY = e.clientY;
+  const hit = selected ? pickPart(e.clientX, e.clientY) : null;
+  if (hit && hit.mesh === selected) {
+    rig.beginDrag(hit.mesh, e.clientX, e.clientY);
+    dragTravel = 0;
+  } else {
+    dragging = true;
+  }
+  lastX = e.clientX; lastY = e.clientY;
 });
 addEventListener("pointermove", (e) => {
+  if (rig.draggingMesh) {
+    dragTravel += Math.abs(e.clientX - lastX) + Math.abs(e.clientY - lastY);
+    lastX = e.clientX; lastY = e.clientY;
+    rig.moveDrag(e.clientX, e.clientY);
+    return;
+  }
   if (!dragging) return;
   mount.rotation.y += (e.clientX - lastX) * 0.008;
   mount.rotation.x = THREE.MathUtils.clamp(
     mount.rotation.x + (e.clientY - lastY) * 0.005, -0.7, 0.7);
   lastX = e.clientX; lastY = e.clientY;
 });
-addEventListener("pointerup", () => (dragging = false));
+addEventListener("pointerup", () => {
+  dragging = false;
+  if (rig.draggingMesh) {
+    rig.endDrag();
+    if (dragTravel > 4) suppressClick = true; // a drag is not a click
+  }
+});
 
 /* ---------- frame ---------- */
 onFrame((dt, t) => {
@@ -265,6 +387,7 @@ onFrame((dt, t) => {
     }
     mp.needsUpdate = true;
   }
+  rig.update(dt); // AFTER the exploder: drags compose, focus glide tracks
   labels.update();
 });
 
@@ -275,7 +398,7 @@ window.Panels?.register({
   title: "HOLOGRAM",
   icon: "⬡",
   order: 1,
-  size: [300, 268],
+  size: [300, 284],
   mount(body) {
     panelBody = body;
     body.innerHTML = `
@@ -291,7 +414,8 @@ window.Panels?.register({
         </div>
         <div class="mono" style="font-size:10px;color:var(--text-dim);letter-spacing:1px;line-height:1.7;">
           DRAG rotate · WHEEL scale · CLICK part info<br>
-          Voice: "show me a graphics card"
+          2×CLICK part focus · drag selected part to move<br>
+          Voice: "focus on the crankshaft"
         </div>
         <button class="holo-btn danger" id="holo-close">CLOSE PROJECTION</button>
       </div>`;

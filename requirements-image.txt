@@ -1,0 +1,7 @@
+# JARVIS image -> hologram pipeline (drop/paste an image, project the cutout)
+# Install:  pip install -r requirements-image.txt
+# First request downloads the u2net matting model (~170 MB) to ~/.u2net.
+# Without rembg the feature still works — images project un-cut.
+rembg>=2.0.50
+onnxruntime>=1.17,<2
+Pillow>=10

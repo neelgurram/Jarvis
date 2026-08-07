@@ -1,7 +1,7 @@
 // JARVIS service worker (Phase 24) — offline-capable app shell.
 // vendor/fonts/assets: cache-first (immutable, versioned by CACHE bump).
 // app code: network-first so development and updates stay fresh.
-const CACHE = "jarvis-v1";
+const CACHE = "jarvis-v2"; // v2: custom hologram models (ironman.glb + index.json)
 const PRECACHE = [
   "/", "/manifest.webmanifest",
   "/vendor/three/three.module.js",
@@ -30,7 +30,11 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.pathname.startsWith("/ws") || url.pathname.startsWith("/api")) return;
 
-  const immutable = /^\/(vendor|assets)\//.test(url.pathname);
+  // The custom-model manifest is editable content, not an immutable asset:
+  // it must go network-first or a dropped-in .glb would never be discovered.
+  const immutable =
+    /^\/(vendor|assets)\//.test(url.pathname) &&
+    url.pathname !== "/assets/models/custom/index.json";
   if (immutable) {
     e.respondWith(
       caches.match(e.request).then(

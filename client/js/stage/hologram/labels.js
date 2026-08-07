@@ -90,7 +90,10 @@ export function clearSelection() {
 }
 
 export function update() {
-  if (!callout || !anchorMesh) return;
+  // Guard every piece: a half-built selection (e.g. select() interrupted
+  // between creating the callout and the leader) must never crash the
+  // per-frame hook that calls this.
+  if (!callout || !leader || !anchorMesh) return;
   anchorMesh.getWorldPosition(_v).project(camera);
   const x = (_v.x * 0.5 + 0.5) * innerWidth;
   const y = (-_v.y * 0.5 + 0.5) * innerHeight;

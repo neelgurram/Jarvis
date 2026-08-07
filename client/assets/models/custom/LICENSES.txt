@@ -1,0 +1,23 @@
+Custom hologram model assets — provenance and license notes
+============================================================
+
+ironman.glb
+-----------
+"HD Ironman" — full rigged Iron Man suit (116 meshes, 137,975 vertices,
+115 skins, 1 skeletal animation; red/gold/silver materials, arc reactor,
+repulsor hand beams). Converted from glTF 2.0 (.gltf + buffer.bin,
+generator "FBX2glTF v0.9.7") into a single self-contained binary .glb.
+No texture images; materials are solid PBR colors (irrelevant here — the
+JARVIS stage re-shades every mesh with its own holographic material).
+
+Source (fetched 2026-08-07, direct HTTP, no account):
+  https://github.com/lifei-2019/threejs-Ironman
+  https://raw.githubusercontent.com/lifei-2019/threejs-Ironman/master/public/static/obj/i10.gltf
+  https://raw.githubusercontent.com/lifei-2019/threejs-Ironman/master/public/static/obj/buffer.bin
+
+License status: the source repository declares NO license, and the asset
+is a fan-made model of a character owned by Marvel Entertainment / The
+Walt Disney Company. Treat it as an unlicensed fan asset: fine for
+personal, non-commercial demo use on your own machine; do NOT redistribute
+it, sell it, or ship it in a commercial product. If this project ever
+becomes commercial, replace this asset with an original or licensed model.

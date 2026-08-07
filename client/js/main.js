@@ -75,6 +75,7 @@ const FEATURES = [
   "./ui/panels/style.js",
   "./ui/hud.js",
   "./ui/gesture-key.js",
+  "./ui/dropzone.js",         // Phase 25: drop/paste an image -> hologram
 ];
 for (const path of FEATURES) {
   import(path).catch((e) => {
