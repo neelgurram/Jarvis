@@ -32,7 +32,16 @@ from fastapi.staticfiles import StaticFiles
 from .config import CLIENT_DIR, settings
 from .event_bus import bus
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
+from .config import DATA_DIR as _DATA_DIR
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(name)s %(message)s",
+    handlers=[
+        logging.StreamHandler(),
+        logging.FileHandler(_DATA_DIR / "jarvis.log", encoding="utf-8"),
+    ],
+)
 log = logging.getLogger("jarvis.main")
 
 # Topics clients may publish INTO the bus.
