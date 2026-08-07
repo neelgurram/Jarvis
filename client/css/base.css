@@ -355,6 +355,18 @@ body {
   margin-top: 14px; font-size: 11px; letter-spacing: 4px; color: var(--text-dim);
 }
 
+/* ---------------- projection screen (/hologram) ---------------- */
+.holo-display #dock,
+.holo-display #console,
+.holo-display #log-drawer,
+.holo-display #mode-dots { display: none !important; }
+.holo-display #transcript {
+  right: 50%; transform: translateX(50%);
+  bottom: 18px; width: 520px; text-align: center;
+}
+.holo-display .sub { border-left: none; border-bottom: 1px solid var(--a-border); }
+.holo-display #panel-layer { inset: var(--statusbar-h) 0 0 0; }
+
 ::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
 ::-webkit-scrollbar-thumb { background: rgba(77,232,255,0.22); border-radius: 4px; }

@@ -34,9 +34,12 @@ import re
 
 _SLEEP_RE = re.compile(
     r"\b(shut\s*down|go to sleep|power down|stop listening|be quiet|"
-    r"silence|mute yourself|that'?s all)\b",
+    r"silence|mute yourself)\b",
     re.I,
 )
+
+# Ends the rolling conversation window without putting the ears to sleep.
+_END_CONVO_RE = re.compile(r"\bthat('?s| is| will be) all\b|\bwe'?re done\b", re.I)
 
 
 class VoicePipeline:
@@ -329,6 +332,12 @@ class VoicePipeline:
         if _SLEEP_RE.search(cleaned):
             log.info("spoken sleep command: %r", cleaned)
             self._enter_sleep()
+            return
+        if _END_CONVO_RE.search(cleaned):
+            self._followup_until = 0.0
+            self._bus.publish_threadsafe("voice.listening", {"on": False})
+            if self._speaker:
+                self._speaker.speak("Very good, sir.", final=False)
             return
         audio_s = len(pcm) / 16_000
         log.info(

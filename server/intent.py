@@ -53,6 +53,55 @@ RISK_PATTERNS = {
 }
 
 
+# --- voice control of the live hologram (Phase 12: "work with it") ----------
+_HOLO_PATTERNS: list[tuple[str, str, dict, str]] = [
+    (r"\b(explode|blow .{0,12}apart|take .{0,12}apart|open it up|exploded view)\b",
+     "hologram.explode", {}, "Exploding the assembly, sir."),
+    (r"\b(reassemble|put .{0,16}(back together|together)|close it up)\b",
+     "hologram.reassemble", {}, "Reassembling."),
+    (r"\b(stop|freeze|pause).{0,12}(spinn?|rotat)|\b(spinn?|rotat).{0,10}(stop|off)\b",
+     "hologram.command", {"action": "spin_toggle"}, "Rotation toggled, sir."),
+    (r"\bzoom in\b|\b(bigger|larger|scale .{0,6}up|enlarge)\b",
+     "hologram.command", {"action": "zoom", "factor": 1.35}, "Enlarging."),
+    (r"\bzoom out\b|\b(smaller|scale .{0,6}down|shrink)\b",
+     "hologram.command", {"action": "zoom", "factor": 0.74}, "Reducing."),
+    (r"\b(next) (model|object|one)\b", "hologram.command", {"action": "cycle", "dirn": 1},
+     "Next projection."),
+    (r"\b(previous|last) (model|object|one)\b", "hologram.command",
+     {"action": "cycle", "dirn": -1}, "Previous projection."),
+    (r"\b(close|dismiss|end|kill) .{0,10}(projection|hologram)\b",
+     "hologram.command", {"action": "close"}, "Closing the projection, sir."),
+    (r"\b(spin|rotate) (it|the (model|hologram|projection))\b",
+     "hologram.command", {"action": "spin_on"}, "Rotating."),
+]
+
+_HOLO_HIGHLIGHT = re.compile(
+    r"\b(?:highlight|point (?:at|to)|select|focus on|show me)\s+(?:the\s+)?"
+    r"(?P<query>[a-z0-9][a-z0-9 \-]{1,32})\s*$"
+)
+
+
+def hologram_command(text: str, holo_active: bool) -> tuple[str, dict, str] | None:
+    """Map spoken hologram verbs to viewer commands. Returns (topic, data, reply)."""
+    t = text.lower().strip().rstrip(".!?")
+    for pattern, topic, data, reply in _HOLO_PATTERNS:
+        if re.search(pattern, t):
+            return topic, dict(data), reply
+    if holo_active:
+        m = _HOLO_HIGHLIGHT.search(t)
+        if m:
+            query = m.group("query").strip()
+            # "show me the gpu" with a hologram open highlights the part —
+            # unless it names a whole different model from the library.
+            if not any(query == a for aliases in OBJECT_LIBRARY.values() for a in aliases):
+                return (
+                    "hologram.command",
+                    {"action": "highlight", "query": query},
+                    f"Highlighting the {query}.",
+                )
+    return None
+
+
 @dataclass
 class Intent:
     path: str = "fast"                 # fast | deep | live

@@ -10,7 +10,7 @@ import logging
 
 from . import persona
 from .event_bus import bus
-from .intent import classify
+from .intent import classify, hologram_command
 from .safety import safety
 
 log = logging.getLogger("jarvis.conversation")
@@ -21,11 +21,28 @@ router = None
 style_clone = None
 tutor = None
 
+# Live hologram state, reported by clients (hologram.state {object|null}).
+_holo = {"object": None}
+
 
 async def on_chat_user(topic: str, data) -> None:
     text = (data or {}).get("text", "").strip()
     session = (data or {}).get("session", "default")
     if not text:
+        return
+
+    # Voice control of the live projection — "explode it", "zoom in",
+    # "highlight the crankshaft" — handled instantly, no LLM (Phase 12).
+    holo_cmd = hologram_command(text, _holo["object"] is not None)
+    if holo_cmd:
+        topic, data, reply = holo_cmd
+        await bus.publish(topic, data)
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish(
+            "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
+        )
         return
 
     intent = classify(text)
@@ -103,6 +120,11 @@ async def on_client_hello(topic: str, data) -> None:
     await bus.publish("chat.reply", {"text": persona.greeting(), "speak": True, "tier": "local"})
 
 
+async def on_holo_state(topic: str, data) -> None:
+    _holo["object"] = (data or {}).get("object")
+
+
 def wire() -> None:
     bus.subscribe("chat.user", on_chat_user)
     bus.subscribe("client.hello", on_client_hello)
+    bus.subscribe("hologram.state", on_holo_state)

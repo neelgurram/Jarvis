@@ -102,6 +102,13 @@ async def startup(bus) -> None:
         log.exception("tool registry failed to start")
 
     try:
+        from .whiteboard_store import WhiteboardStore
+
+        WhiteboardStore(memory, bus)
+    except Exception:
+        log.exception("whiteboard store failed to start")
+
+    try:
         if settings.voice_enabled:
             from .voice.pipeline import VoicePipeline
 

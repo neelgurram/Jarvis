@@ -85,3 +85,86 @@ export function setBoost(mesh, boost) {
   const line = mesh.children.find((c) => c.isLineSegments);
   if (line) line.material.opacity = 0.55 + boost * 0.45;
 }
+
+/* ================= schematic layer — 3D blueprint annotations =============
+   Makes every model read as a technical schematic: dashed reference rings,
+   axis datums, dimension lines with end ticks, and text tags. All additive,
+   dim cyan, never louder than the parts themselves. */
+
+const lineMat = (color = 0x1fa8c9, opacity = 0.4) =>
+  new THREE.LineBasicMaterial({
+    color, transparent: true, opacity,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+
+const dashMat = (color = 0x1fa8c9, opacity = 0.35) =>
+  new THREE.LineDashedMaterial({
+    color, transparent: true, opacity, dashSize: 0.09, gapSize: 0.06,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+
+/** Dashed reference ring in the XZ plane (blueprint datum circle). */
+export function schematicRing(radius, y = 0, color = 0x1fa8c9) {
+  const pts = [];
+  for (let i = 0; i <= 90; i++) {
+    const a = (i / 90) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a) * radius, y, Math.sin(a) * radius));
+  }
+  const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), dashMat(color));
+  line.computeLineDistances();
+  return line;
+}
+
+/** Dimension line between two points with perpendicular end ticks. */
+export function dimensionLine(from, to, color = 0x1fa8c9) {
+  const a = new THREE.Vector3(...from);
+  const b = new THREE.Vector3(...to);
+  const dir = b.clone().sub(a).normalize();
+  const tick = new THREE.Vector3(0, 1, 0).cross(dir);
+  if (tick.lengthSq() < 1e-4) tick.set(1, 0, 0);
+  tick.normalize().multiplyScalar(0.06);
+  const pts = [
+    a.clone().add(tick), a.clone().sub(tick), a, b,
+    b.clone().add(tick), b.clone().sub(tick),
+  ];
+  const geo = new THREE.BufferGeometry().setFromPoints(pts);
+  return new THREE.LineSegments(geo, lineMat(color, 0.5));
+}
+
+/** Monospace text tag rendered to a sprite ("Ø 120mm", "INTAKE", "A-A"). */
+export function textSprite(text, size = 0.28, color = "#7cebff") {
+  const c = document.createElement("canvas");
+  const g = c.getContext("2d");
+  const font = "28px 'Share Tech Mono', monospace";
+  g.font = font;
+  const w = Math.ceil(g.measureText(text).width) + 16;
+  c.width = w; c.height = 44;
+  g.font = font;
+  g.fillStyle = color;
+  g.shadowColor = "rgba(77,232,255,0.8)";
+  g.shadowBlur = 8;
+  g.textBaseline = "middle";
+  g.fillText(text, 8, 24);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(c), transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  }));
+  sprite.scale.set((w / 44) * size, size, 1);
+  return sprite;
+}
+
+/** Full schematic frame: datum ring under the model + vertical axis + tags. */
+export function schematicFrame(radius = 1.5, height = 2.4) {
+  const g = new THREE.Group();
+  g.add(schematicRing(radius, -height / 2 + 0.02));
+  g.add(schematicRing(radius * 0.55, -height / 2 + 0.02, 0x0e5f7a));
+  const axis = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(0, -height / 2, 0), new THREE.Vector3(0, height / 2 + 0.25, 0),
+    ]),
+    dashMat(0x0e5f7a, 0.3)
+  );
+  axis.computeLineDistances();
+  g.add(axis);
+  return g;
+}

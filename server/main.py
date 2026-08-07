@@ -88,6 +88,18 @@ async def health():
     return {"status": "online", "name": "JARVIS"}
 
 
+@app.get("/hologram")
+async def hologram_display():
+    """Dedicated projection screen — same client, pure-hologram mode.
+
+    Open on a second monitor: it joins the same event bus, so 'show me a
+    rocket' by voice renders here while the main screen stays conversational.
+    """
+    from fastapi.responses import FileResponse
+
+    return FileResponse(CLIENT_DIR / "index.html")
+
+
 @app.get("/api/status")
 async def status():
     from . import wiring

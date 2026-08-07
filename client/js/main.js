@@ -12,6 +12,15 @@ import "./ui/confirm.js";
 import "./ui/transcript.js";
 import "./ui/console.js";
 
+/* ---------- display modes ---------- */
+// /hologram — the dedicated projection screen (second monitor): pure hologram
+// + gesture key + JARVIS's narration subtitles. Same bus, same voice.
+export const HOLO_DISPLAY = location.pathname.startsWith("/hologram");
+if (HOLO_DISPLAY) {
+  document.body.classList.add("holo-display");
+  document.title = "J.A.R.V.I.S. — PROJECTION";
+}
+
 /* ---------- boot sequence (<2.5s, click to skip) ---------- */
 const boot = document.getElementById("boot");
 const bootStatus = document.getElementById("boot-status");
@@ -74,6 +83,29 @@ for (const path of FEATURES) {
       console.error(`[boot] ${path} failed`, e);
     }
   });
+}
+
+/* ---------- projection-screen auto-layout ---------- */
+if (HOLO_DISPLAY) {
+  // Open hologram controls + gesture key once their modules register
+  // (dynamic imports land at their own pace).
+  const want = new Set(["hologram", "gestures"]);
+  const placer = { hologram: { left: "14px" }, gestures: { right: true } };
+  const tryOpen = setInterval(() => {
+    for (const id of [...want]) {
+      if (!window.Panels) break;
+      window.Panels.open(id);
+      const el = window.Panels.el(id);
+      if (el) {
+        want.delete(id);
+        el.style.top = "10px";
+        if (placer[id].right) el.style.left = `${innerWidth - el.offsetWidth - 16}px`;
+        else el.style.left = placer[id].left;
+      }
+    }
+    if (!want.size) clearInterval(tryOpen);
+  }, 700);
+  setTimeout(() => clearInterval(tryOpen), 15000);
 }
 
 /* ---------- debug overlay (?debug=1) ---------- */

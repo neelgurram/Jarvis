@@ -11,7 +11,12 @@ import { MODELS, loadAllModels, MODEL_IDS } from "./registry.js";
 import * as labels from "./labels.js";
 
 /* ---------- pedestal ---------- */
-const PEDESTAL = new THREE.Vector3(1.75, 0, 0.2);
+// Main screen: right-of-center beside the conversation. Projection screen
+// (/hologram): dead center — the hologram IS the screen.
+const HOLO_DISPLAY = document.body.classList.contains("holo-display");
+const PEDESTAL = HOLO_DISPLAY
+  ? new THREE.Vector3(0, 0, 0.5)
+  : new THREE.Vector3(1.75, 0, 0.2);
 const root = new THREE.Group();
 root.position.copy(PEDESTAL);
 root.visible = false;
@@ -79,8 +84,8 @@ async function load(id) {
   root.visible = true;
   appearSpring.snap(0);
   appearSpring.target = 1;
-  scaleSpring.snap(1);
-  lookTarget.set(0.8, 1.15, 0); // camera glances toward the pedestal
+  scaleSpring.snap(HOLO_DISPLAY ? 1.25 : 1);
+  lookTarget.set(HOLO_DISPLAY ? 0 : 0.8, 1.15, 0); // glance toward the pedestal
   window.toast?.("info", `Rendering ${def.name}`);
   JBus.send("hologram.state", { object: id, exploded: false });
   syncPanel();
@@ -104,6 +109,7 @@ function closeViewer() {
   root.visible = false;
   lookTarget.set(0, 1.15, 0);
   JBus.emitLocal("hologram.closed", {});
+  JBus.send("hologram.state", { object: null }); // server tracks the live projection
   syncPanel();
 }
 
@@ -116,6 +122,45 @@ JBus.on("hologram.load", (d) => {
 });
 JBus.on("hologram.explode", () => { exploder.amount = 1; syncPanel(); });
 JBus.on("hologram.reassemble", () => { exploder.amount = 0; syncPanel(); });
+
+// Voice control of the live projection ("zoom in", "highlight the crankshaft").
+JBus.on("hologram.command", (d) => {
+  if (!d?.action) return;
+  switch (d.action) {
+    case "zoom":
+      scaleSpring.target = THREE.MathUtils.clamp(
+        scaleSpring.target * (d.factor || 1.2), 0.45, 2.4);
+      break;
+    case "spin_toggle": spin = !spin; break;
+    case "spin_on": spin = true; break;
+    case "cycle": cycle(d.dirn || 1); break;
+    case "close": window.Panels?.close("hologram"); break;
+    case "highlight": highlightByName(d.query || ""); break;
+  }
+  syncPanel();
+});
+
+function highlightByName(query) {
+  if (!current || !query) return;
+  const q = query.toLowerCase();
+  let best = null, bestScore = 0;
+  for (const mesh of partMeshes()) {
+    const name = mesh.userData.part.name.toLowerCase();
+    const id = mesh.userData.part.id.toLowerCase();
+    let score = 0;
+    if (name === q || id === q) score = 3;
+    else if (name.includes(q) || q.includes(name)) score = 2;
+    else if (q.split(/\s+/).some((w) => w.length > 2 && name.includes(w))) score = 1;
+    if (score > bestScore) { bestScore = score; best = mesh; }
+  }
+  if (best) {
+    selected = best;
+    labels.select(best);
+    setBoost(best, 1);
+  } else {
+    window.toast?.("warn", `No part matching "${query}" in this projection.`);
+  }
+}
 
 /* ---------- gestures (local events; destructive actions impossible) ---------- */
 JBus.on("gesture.action", (g) => {
@@ -242,6 +287,7 @@ window.Panels?.register({
           <button class="holo-btn" id="holo-explode">EXPLODE</button>
           <button class="holo-btn" id="holo-spin">SPIN</button>
           <button class="holo-btn" id="holo-gestures">GESTURES</button>
+          ${HOLO_DISPLAY ? "" : '<button class="holo-btn" id="holo-window" title="Open the dedicated projection screen (drag to a second monitor)">DISPLAY ⧉</button>'}
         </div>
         <div class="mono" style="font-size:10px;color:var(--text-dim);letter-spacing:1px;line-height:1.7;">
           DRAG rotate · WHEEL scale · CLICK part info<br>
@@ -261,6 +307,9 @@ window.Panels?.register({
     body.querySelector("#holo-explode").onclick = () => { exploder.toggle(); syncPanel(); };
     body.querySelector("#holo-spin").onclick = () => { spin = !spin; syncPanel(); };
     body.querySelector("#holo-gestures").onclick = () => window.Gestures?.toggle();
+    body.querySelector("#holo-window")?.addEventListener("click", () =>
+      window.open("/hologram", "jarvis-projection",
+        "width=1280,height=800,menubar=no,toolbar=no"));
     body.querySelector("#holo-close").onclick = () => window.Panels.close("hologram");
   },
   onOpen() {
