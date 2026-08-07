@@ -30,7 +30,7 @@ function connect() {
     reconnectDelay = 500;
     dispatch("_link", { up: true });
     // Access code first — the server ignores everything else until authed.
-    const pin = localStorage.getItem("jarvis.pin");
+    const pin = sessionStorage.getItem("jarvis.pin");
     if (pin) ws.send(JSON.stringify({ topic: "auth", data: { pin } }));
   };
   ws.onmessage = (ev) => {
@@ -42,10 +42,10 @@ function connect() {
           queue = [];
           JBus.send("client.hello", { ua: navigator.userAgent });
         } else {
-          localStorage.removeItem("jarvis.pin");
+          sessionStorage.removeItem("jarvis.pin");
         }
       }
-      if (topic === "auth.required" && !localStorage.getItem("jarvis.pin")) {
+      if (topic === "auth.required" && !sessionStorage.getItem("jarvis.pin")) {
         dispatch("_lock", {}); // no stored code — raise the lock screen
       }
       dispatch(topic, data);
@@ -78,7 +78,7 @@ export const JBus = {
     else queue.push(msg);
   },
   tryPin(pin) {
-    localStorage.setItem("jarvis.pin", pin);
+    sessionStorage.setItem("jarvis.pin", pin);
     if (ws && ws.readyState === WebSocket.OPEN)
       ws.send(JSON.stringify({ topic: "auth", data: { pin } }));
   },

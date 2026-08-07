@@ -26,8 +26,11 @@ class Settings:
     user_name: str = os.getenv("USER_NAME", "Neel")
 
     # Access code for every client (empty = no lock). Enforced server-side on
-    # the WebSocket and sensitive endpoints; voice stays open (physical presence).
+    # the WebSocket and sensitive endpoints.
     pin: str = os.getenv("JARVIS_PIN", "")
+    # When a pin is set: voice answers are ALSO held until a display is
+    # unlocked — "Hey Jarvis" prompts for the code and summons the app.
+    voice_lock: bool = os.getenv("JARVIS_VOICE_LOCK", "1") == "1"
 
     # Tier 1 — local model
     ollama_url: str = os.getenv("OLLAMA_URL", "http://localhost:11434")

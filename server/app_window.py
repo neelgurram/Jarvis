@@ -71,38 +71,27 @@ class AppWindowLauncher:
         if len(hub.clients) > 0:
             return  # a live, unlocked display exists — nothing to do
 
-        if hub.sockets > 0:
-            # A window is connected but locked (or a stale pre-update window).
-            # Don't stack more windows — tell the user what's needed.
-            if settings.pin and now - self._last_hint > 30:
-                self._last_hint = now
-                await self._bus.publish(
-                    "chat.ack",
-                    {"text": "The display is waiting for your access code, sir.",
-                     "speak": True},
-                )
-            return
+        if hub.sockets == 0 and now - self._last_launch >= 60:
+            self._last_launch = now
+            try:
+                _launch_window()
+                log.info("wake with no display connected — summoning the app window")
+            except Exception:
+                log.exception("failed to launch app window")
+                return
 
-        if now - self._last_launch < 60:
-            return
-        self._last_launch = now
-        try:
-            _launch_window()
-            log.info("wake with no display connected — summoning the app window")
-        except Exception:
-            log.exception("failed to launch app window")
-            return
-        if settings.pin:
-            asyncio.get_running_loop().create_task(self._code_hint())
+        # The access ritual: prompt for the code right after the wake chirp.
+        if settings.pin and now - self._last_hint > 15:
+            self._last_hint = now
+            asyncio.get_running_loop().create_task(self._code_prompt())
 
-    async def _code_hint(self) -> None:
-        """If nobody unlocked the display shortly after summoning, say why."""
-        await asyncio.sleep(8)
+    async def _code_prompt(self) -> None:
+        """Speak the access prompt once the wake chirp has landed."""
+        await asyncio.sleep(1.2)
         from .main import hub
 
-        if len(hub.clients) == 0 and hub.sockets > 0:
+        if len(hub.clients) == 0:
             await self._bus.publish(
                 "chat.ack",
-                {"text": "The display is waiting for your access code, sir.",
-                 "speak": True},
+                {"text": "Please enter your access code, sir.", "speak": True},
             )

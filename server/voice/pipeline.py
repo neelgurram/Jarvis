@@ -65,6 +65,7 @@ class VoicePipeline:
         self._standby = False
         self._tts_ok = False
         self._last_activity = time.monotonic()
+        self._last_lock_prompt = 0.0
         self._speaker_lock = threading.Lock()
         self.mode = {"stt": "browser", "tts": "browser", "wake": False, "reason": ""}
 
@@ -153,6 +154,18 @@ class VoicePipeline:
     # ----------------------------------------------------- standby management
     def _touch(self) -> None:
         self._last_activity = time.monotonic()
+
+    def _voice_locked(self) -> bool:
+        """True when a pin is set, voice-lock is on, and no display is unlocked."""
+        s = self._settings
+        if not s.pin or not s.voice_lock:
+            return False
+        try:
+            from ..main import hub
+
+            return len(hub.clients) == 0
+        except Exception:
+            return False
 
     async def _standby_janitor(self) -> None:
         """Drop back to standby after idle: no clients, no voice activity."""
@@ -472,6 +485,16 @@ class VoicePipeline:
             sp = self._ensure_speaker()
             if sp:
                 sp.speak("Very good, sir.", final=False)
+            return
+        if self._voice_locked():
+            # Access ritual: no answers until a display is unlocked.
+            log.info("voice locked — held transcript: %r", cleaned)
+            now = time.monotonic()
+            if now - self._last_lock_prompt > 15:
+                self._last_lock_prompt = now
+                sp = self._ensure_speaker()
+                if sp:
+                    sp.speak("Please enter your access code, sir.", final=False)
             return
         self._touch()
         audio_s = len(pcm) / 16_000

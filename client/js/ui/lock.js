@@ -96,7 +96,7 @@ function dismiss() {
 }
 
 JBus.on("_lock", render);
-JBus.on("auth.required", () => { if (!localStorage.getItem("jarvis.pin")) render(); });
+JBus.on("auth.required", () => { if (!sessionStorage.getItem("jarvis.pin")) render(); });
 JBus.on("auth.result", (d) => {
   if (d.ok) dismiss();
   else if (overlay) {
