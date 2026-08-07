@@ -26,6 +26,8 @@ log = logging.getLogger("jarvis.voice.pipeline")
 _GARBAGE = {
     "thank you.", "thanks for watching!", "thank you for watching!", "you", ".",
     "bye.", "thanks.",
+    # The wake phrase itself often rides into the capture — it isn't a question.
+    "hey jarvis.", "hey jarvis", "jarvis.", "jarvis", "hey jarvis?",
 }
 
 # Spoken sleep commands — honored INSIDE the pipeline, before the conversation.

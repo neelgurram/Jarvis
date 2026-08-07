@@ -24,13 +24,29 @@ class AppWindowLauncher:
     def __init__(self, bus) -> None:
         self._bus = bus
         self._last_launch = 0.0
+        self._last_hint = 0.0
         bus.subscribe("voice.wake", self._on_wake)
 
     async def _on_wake(self, topic, data) -> None:
         from .main import hub
 
         now = time.monotonic()
-        if hub.sockets > 0 or now - self._last_launch < 60:
+        if len(hub.clients) > 0:
+            return  # a live, unlocked display exists — nothing to do
+
+        if hub.sockets > 0:
+            # A window is connected but locked (or a stale pre-update window).
+            # Don't stack more windows — tell the user what's needed.
+            if settings.pin and now - self._last_hint > 30:
+                self._last_hint = now
+                await self._bus.publish(
+                    "chat.ack",
+                    {"text": "The display is waiting for your access code, sir.",
+                     "speak": True},
+                )
+            return
+
+        if now - self._last_launch < 60:
             return
         self._last_launch = now
         try:
