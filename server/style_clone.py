@@ -259,6 +259,12 @@ class StyleClone:
             for s in anchors:
                 excerpt = " ".join(s["text"].split())[:450]
                 lines.append(f"[{s['kind']}] {excerpt}")
+        corrections = self._recent_feedback_signals(limit=5)
+        if corrections:
+            lines.append(
+                "Correction signals Neel has given on past drafts — apply them: "
+                + "; ".join(corrections) + "."
+            )
         lines.append(
             "Instructions: imitate the sentence rhythm, paragraph density, "
             "punctuation habits, transitions, and vocabulary shown above. Do not "
@@ -267,6 +273,22 @@ class StyleClone:
         )
         block = "\n".join(lines)
         return block[:2500]
+
+    def _recent_feedback_signals(self, limit: int = 5) -> list[str]:
+        """Phase 25.F step 9: fold accumulated correction signals into prompts."""
+        if self._memory is None:
+            return []
+        try:
+            facts = self._memory.get_facts("style_feedback")
+        except Exception:
+            return []
+        signals: list[str] = []
+        for fact in sorted(facts, key=lambda f: f.get("ts", 0), reverse=True)[:limit]:
+            try:
+                signals.append(json.loads(fact["value"]).get("signal", ""))
+            except (json.JSONDecodeError, KeyError, TypeError):
+                continue
+        return [s for s in signals if s]
 
     @staticmethod
     def _relevant_samples(

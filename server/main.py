@@ -16,7 +16,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .config import CLIENT_DIR, settings
@@ -31,13 +31,14 @@ CLIENT_PUB_ALLOW = (
     "smarthome.command", "lab.command", "tutor.command", "style.command",
     "hologram.request", "hologram.state", "whiteboard.command",
     "budget.get", "telemetry.get", "memory.command", "voice.transcript",
+    "voice.interrupt",
 )
 
 # Topic patterns forwarded OUT to every connected client.
 CLIENT_FWD_PATTERNS = (
     "chat.*", "ui.*", "confirm.request", "hologram.*", "whiteboard.*",
     "telemetry.update", "budget.*", "smarthome.*", "lab.*", "tutor.*",
-    "style.*", "toast", "gesture.key", "memory.state",
+    "style.*", "toast", "gesture.key", "memory.state", "voice.*",
 )
 
 
@@ -92,6 +93,27 @@ async def status():
     from . import wiring
 
     return JSONResponse(await wiring.status_snapshot())
+
+
+@app.get("/api/tts")
+async def tts_endpoint(text: str = "", voice: str = ""):
+    """Synthesize speech with the local Piper voice (Phase 23).
+
+    Used by remote clients (which can't hear the host's speakers) and by
+    verification scripts. 503 with install hint when Piper isn't set up.
+    """
+    from .voice import tts as voice_tts
+
+    text = text.strip()[:1000]
+    if not text:
+        return JSONResponse({"error": "no text"}, status_code=400)
+    try:
+        wav = await asyncio.to_thread(
+            voice_tts.synthesize, text, *((voice,) if voice else ())
+        )
+    except RuntimeError as e:
+        return JSONResponse({"error": str(e)}, status_code=503)
+    return Response(content=wav, media_type="audio/wav")
 
 
 @app.websocket("/ws")

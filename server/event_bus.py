@@ -21,6 +21,11 @@ Handler = Callable[[str, Any], Awaitable[None]]
 class EventBus:
     def __init__(self) -> None:
         self._subs: dict[str, list[Handler]] = defaultdict(list)
+        self._loop: asyncio.AbstractEventLoop | None = None
+
+    def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Capture the running loop so worker threads can publish safely."""
+        self._loop = loop
 
     def subscribe(self, pattern: str, handler: Handler) -> Callable[[], None]:
         self._subs[pattern].append(handler)
@@ -48,7 +53,19 @@ class EventBus:
 
     def publish_soon(self, topic: str, data: Any = None) -> None:
         """Fire-and-forget publish from sync code already inside the loop."""
-        asyncio.get_event_loop().create_task(self.publish(topic, data))
+        loop = self._loop or asyncio.get_event_loop()
+        loop.create_task(self.publish(topic, data))
+
+    def publish_threadsafe(self, topic: str, data: Any = None) -> None:
+        """Publish from a non-asyncio worker thread (voice pipeline, audio I/O).
+
+        Safe on Py3.12 where get_event_loop() raises outside the main thread;
+        requires attach_loop() to have been called at startup.
+        """
+        if self._loop is None:
+            log.warning("publish_threadsafe before attach_loop: %s dropped", topic)
+            return
+        asyncio.run_coroutine_threadsafe(self.publish(topic, data), self._loop)
 
 
 bus = EventBus()

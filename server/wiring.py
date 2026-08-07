@@ -24,6 +24,10 @@ style_clone = None
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, style_clone
 
+    import asyncio
+
+    bus.attach_loop(asyncio.get_running_loop())
+
     from . import conversation
 
     try:
