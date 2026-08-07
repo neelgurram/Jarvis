@@ -31,7 +31,7 @@ CLIENT_PUB_ALLOW = (
     "smarthome.command", "lab.command", "tutor.command", "style.command",
     "hologram.request", "hologram.state", "whiteboard.command",
     "budget.get", "telemetry.get", "memory.command", "voice.transcript",
-    "voice.interrupt",
+    "voice.interrupt", "voice.command",
 )
 
 # Topic patterns forwarded OUT to every connected client.

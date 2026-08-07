@@ -28,6 +28,16 @@ _GARBAGE = {
     "bye.", "thanks.",
 }
 
+# Spoken sleep commands — honored INSIDE the pipeline, before the conversation.
+# "Jarvis, shut down" must actually silence him, immediately.
+import re
+
+_SLEEP_RE = re.compile(
+    r"\b(shut\s*down|go to sleep|power down|stop listening|be quiet|"
+    r"silence|mute yourself|that'?s all)\b",
+    re.I,
+)
+
 
 class VoicePipeline:
     def __init__(self, bus, settings, resource_monitor=None) -> None:
@@ -45,6 +55,7 @@ class VoicePipeline:
         self._followup_until = 0.0  # window closes
         self._restarts = 0
         self._state = "off"
+        self._sleeping = False
         self.mode = {"stt": "browser", "tts": "browser", "wake": False, "reason": ""}
 
     # ------------------------------------------------------------------ start
@@ -96,6 +107,7 @@ class VoicePipeline:
         self._bus.subscribe("chat.ack", self._on_ack)
         self._bus.subscribe("chat.reply", self._on_reply)
         self._bus.subscribe("voice.interrupt", self._on_interrupt)
+        self._bus.subscribe("voice.command", self._on_command)
         self._bus.subscribe("voice.speaking_end", self._on_speaking_end)
         self._bus.subscribe("client.hello", self._on_hello)
         self._bus.publish_soon("voice.mode", dict(self.mode))
@@ -141,6 +153,41 @@ class VoicePipeline:
     async def _on_interrupt(self, topic, data) -> None:
         if self._speaker:
             self._speaker.stop()
+
+    async def _on_command(self, topic, data) -> None:
+        action = (data or {}).get("action", "")
+        if action == "sleep":
+            self._enter_sleep()
+        elif action == "wake":
+            self._exit_sleep()
+
+    def _enter_sleep(self) -> None:
+        if self._sleeping:
+            return
+        self._sleeping = True
+        self._followup_until = 0.0
+        if self._speaker:
+            self._speaker.stop()
+            self._speaker.speak("Going quiet, sir.", final=False)
+        self.mode["wake"] = False
+        self.mode["reason"] = "sleeping — tap VOICE or say nothing; wake from the UI"
+        self._bus.publish_soon("voice.mode", dict(self.mode))
+        self._bus.publish_soon("voice.listening", {"on": False})
+        log.info("voice pipeline sleeping (user command)")
+
+    def _exit_sleep(self) -> None:
+        if not self._sleeping:
+            return
+        self._sleeping = False
+        if self.mode["stt"] == "local":
+            self.mode["wake"] = True
+        self.mode["reason"] = ""
+        self._wake.reset()
+        self._endpointer.reset()
+        self._bus.publish_soon("voice.mode", dict(self.mode))
+        if self._speaker:
+            self._speaker.speak("Online, sir.", final=False)
+        log.info("voice pipeline awake (user command)")
 
     async def _on_speaking_end(self, topic, data) -> None:
         d = data or {}
@@ -197,6 +244,10 @@ class VoicePipeline:
                     self._followup_until = 0.0
                     self._bus.publish_threadsafe("voice.listening", {"on": False})
                 continue
+
+            if self._sleeping:
+                listening = False
+                continue  # drain frames; the mic is ignored until UI wake
 
             now = time.monotonic()
             speaking = bool(self._speaker and self._speaker.speaking)
@@ -275,6 +326,10 @@ class VoicePipeline:
         if len(cleaned) < 2 or cleaned.lower() in _GARBAGE:
             log.info("dropped garbage transcript: %r", cleaned)
             return
+        if _SLEEP_RE.search(cleaned):
+            log.info("spoken sleep command: %r", cleaned)
+            self._enter_sleep()
+            return
         audio_s = len(pcm) / 16_000
         log.info(
             "voice timings: audio=%.1fs stt=%dms text=%r",
@@ -293,7 +348,7 @@ class VoicePipeline:
     def status(self) -> dict:
         return {
             "mode": dict(self.mode),
-            "state": self._state,
+            "state": "sleeping" if self._sleeping else self._state,
             "stt_model": self._settings.stt_model,
             "wake_model": self._settings.wake_model,
             "restarts": self._restarts,

@@ -34,16 +34,30 @@ addEventListener("keydown", (e) => {
 });
 
 /* ---------- voice mode + states ---------- */
+let sleeping = false;
 JBus.on("voice.mode", (d) => {
   voiceMode = { ...voiceMode, ...d };
   const local = voiceMode.stt === "local" || voiceMode.tts === "local";
-  voiceChip.textContent = voiceMode.wake ? "WAKE ON" : local ? "VOICE LOCAL" : "VOICE WEB";
+  sleeping = local && !voiceMode.wake && /sleep/i.test(voiceMode.reason || "");
+  voiceChip.textContent = sleeping ? "SLEEPING"
+    : voiceMode.wake ? "WAKE ON"
+    : local ? "VOICE LOCAL" : "VOICE WEB";
   voiceChip.classList.toggle("ok", voiceMode.wake);
-  voiceChip.classList.toggle("dim", !voiceMode.wake && !local);
+  voiceChip.classList.toggle("warn", sleeping);
+  voiceChip.classList.toggle("dim", !voiceMode.wake && !local && !sleeping);
+  voiceChip.style.cursor = local ? "pointer" : "default";
+  voiceChip.title = sleeping ? "Click to wake JARVIS's ears"
+    : voiceMode.wake ? 'Say "Jarvis, shut down" or click to silence the mic' : "";
   micBtn.classList.toggle("wake", voiceMode.wake);
   micBtn.title = voiceMode.wake
     ? 'Always listening — say "Hey Jarvis" (click to interrupt speech)'
     : "Voice input";
+});
+
+// The VOICE chip is the sleep/wake switch for the local pipeline.
+voiceChip.addEventListener("click", () => {
+  if (voiceMode.stt !== "local" && voiceMode.tts !== "local") return;
+  JBus.send("voice.command", { action: sleeping ? "wake" : "sleep" });
 });
 
 JBus.on("voice.listening", (d) => {
