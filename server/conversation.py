@@ -1,0 +1,93 @@
+"""Conversation Core — the pipeline behind every exchange (master plan Phase 2).
+
+chat.user -> intent classify -> module opening -> memory context -> tiered LLM
+-> memory write -> chat.reply. Deep-path requests get an immediate spoken
+acknowledgment ("On it, sir.") before the full answer arrives.
+"""
+from __future__ import annotations
+
+import logging
+
+from . import persona
+from .event_bus import bus
+from .intent import classify
+from .safety import safety
+
+log = logging.getLogger("jarvis.conversation")
+
+# Wired in wiring.startup() to avoid circular imports.
+memory = None
+router = None
+style_clone = None
+tutor = None
+
+
+async def on_chat_user(topic: str, data) -> None:
+    text = (data or {}).get("text", "").strip()
+    session = (data or {}).get("session", "default")
+    if not text:
+        return
+
+    intent = classify(text)
+    await bus.publish("chat.thinking", {"path": intent.path})
+
+    # Open the right surfaces immediately — the switchboard never waits on the LLM.
+    for module in intent.modules:
+        await bus.publish("ui.open", {"panel": module, "context": text})
+    if intent.hologram_object:
+        await bus.publish("hologram.load", {"object": intent.hologram_object, "source": "voice"})
+
+    # Risky requests: confirm BEFORE any action or promise.
+    if intent.risk:
+        approved = await safety.require_confirmation(
+            intent.risk, f"Voice command requests a {intent.risk} action", text
+        )
+        if not approved:
+            reply = "Understood. I have cancelled that action, sir."
+            await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "safety"})
+            return
+
+    if intent.path in ("deep", "live"):
+        await bus.publish(
+            "chat.ack", {"text": persona.acknowledgment(), "speak": True}
+        )
+
+    # Assemble context: persona + durable memory + style profile when asked.
+    messages = [{"role": "system", "content": persona.SYSTEM_PROMPT}]
+    if memory:
+        facts = memory.context_block(session)
+        if facts:
+            messages.append({"role": "system", "content": facts})
+    if intent.wants_style_clone and style_clone:
+        messages.append({"role": "system", "content": style_clone.style_prompt(text)})
+    if memory:
+        messages.extend(memory.recent_messages(session, 10))
+    messages.append({"role": "user", "content": text})
+
+    try:
+        text_out, tier = await router.generate(messages, path=intent.path)
+    except Exception:
+        log.exception("router failed")
+        text_out, tier = (
+            "I hit a fault in my reasoning pipeline, sir. The local systems remain online.",
+            "offline",
+        )
+
+    if memory:
+        memory.add_message("user", text, session)
+        memory.add_message("assistant", text_out, session)
+        memory.observe(text, session)
+
+    await bus.publish(
+        "chat.reply",
+        {"text": text_out, "speak": True, "tier": tier, "modules": intent.modules},
+    )
+
+
+async def on_client_hello(topic: str, data) -> None:
+    await bus.publish("chat.reply", {"text": persona.greeting(), "speak": True, "tier": "local"})
+
+
+def wire() -> None:
+    bus.subscribe("chat.user", on_chat_user)
+    bus.subscribe("client.hello", on_client_hello)

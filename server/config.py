@@ -1,0 +1,59 @@
+"""JARVIS configuration — single source of truth for caps, thresholds, and identity.
+
+Budget caps are hard-coded per the master plan (Phase 5): $5.00/month per API,
+separate caps, never pooled, reset on day 1 of each calendar month.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA_DIR = ROOT / "data"
+CLIENT_DIR = ROOT / "client"
+
+load_dotenv(ROOT / ".env")
+
+
+@dataclass
+class Settings:
+    host: str = os.getenv("JARVIS_HOST", "0.0.0.0")
+    port: int = int(os.getenv("JARVIS_PORT", "8020"))
+
+    user_name: str = os.getenv("USER_NAME", "Neel")
+
+    # Tier 1 — local model
+    ollama_url: str = os.getenv("OLLAMA_URL", "http://localhost:11434")
+    ollama_model: str = os.getenv("OLLAMA_MODEL", "")  # blank = auto-detect
+
+    # Tier 2/3/4 — paid APIs (blank = disabled, local fallback)
+    xai_api_key: str = os.getenv("XAI_API_KEY", "")
+    xai_model: str = os.getenv("XAI_MODEL", "grok-3-mini")
+    perplexity_api_key: str = os.getenv("PERPLEXITY_API_KEY", "")
+    gen3d_api_key: str = os.getenv("GEN3D_API_KEY", "")
+
+    # Budget governor — HARD caps, exactly per master plan Phase 5.
+    grok_monthly_cap_usd: float = 5.00
+    perplexity_monthly_cap_usd: float = 5.00
+    gen3d_monthly_cap_usd: float = 5.00
+    budget_warn_fraction: float = 0.80  # warn at $4.00 of $5.00
+
+    # Resource gate thresholds (Phase 0 step 6)
+    cpu_gate_pct: float = 85.0
+    ram_gate_pct: float = 88.0
+    battery_gate_pct: float = 20.0
+
+    db_path: Path = field(default_factory=lambda: DATA_DIR / "jarvis.db")
+
+
+settings = Settings()
+DATA_DIR.mkdir(exist_ok=True)
+
+BUDGET_CAPS = {
+    "grok": settings.grok_monthly_cap_usd,
+    "perplexity": settings.perplexity_monthly_cap_usd,
+    "gen3d": settings.gen3d_monthly_cap_usd,
+}

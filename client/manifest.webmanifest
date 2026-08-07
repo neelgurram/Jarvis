@@ -1,0 +1,12 @@
+{
+  "name": "J.A.R.V.I.S.",
+  "short_name": "JARVIS",
+  "description": "Local-first AI assistant — holographic control hub",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#020610",
+  "theme_color": "#030b16",
+  "icons": [
+    { "src": "assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

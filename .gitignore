@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+data/
+*.db
+*.wav
+node_modules/
+.vscode/
+*.log
+client/assets/models/cache/
+voices/

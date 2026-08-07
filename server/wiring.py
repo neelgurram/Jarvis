@@ -1,0 +1,117 @@
+"""Module wiring — every subsystem plugs in here at startup.
+
+Each module is imported defensively: a fault in one subsystem degrades that
+capability, it never takes JARVIS offline (master plan: graceful fallback).
+"""
+from __future__ import annotations
+
+import logging
+
+from .config import settings
+
+log = logging.getLogger("jarvis.wiring")
+
+memory = None
+budget = None
+router = None
+resource_monitor = None
+smart_home = None
+lab = None
+tutor = None
+style_clone = None
+
+
+async def startup(bus) -> None:
+    global memory, budget, router, resource_monitor, smart_home, lab, tutor, style_clone
+
+    from . import conversation
+
+    try:
+        from .memory import Memory
+
+        memory = Memory(settings.db_path)
+        conversation.memory = memory
+    except Exception:
+        log.exception("memory layer failed to start")
+
+    try:
+        from .budget import BudgetGovernor
+
+        budget = BudgetGovernor(bus)
+    except Exception:
+        log.exception("budget governor failed to start")
+
+    try:
+        from .llm_router import Router
+
+        router = Router(budget)
+        await router.startup()
+        conversation.router = router
+    except Exception:
+        log.exception("LLM router failed to start")
+
+    try:
+        from .style_clone import StyleClone
+
+        style_clone = StyleClone(memory, bus)
+        conversation.style_clone = style_clone
+    except Exception:
+        log.exception("style clone failed to start")
+
+    try:
+        from .tutor import Tutor
+
+        tutor = Tutor(memory, router, bus)
+        conversation.tutor = tutor
+    except Exception:
+        log.exception("tutor failed to start")
+
+    try:
+        from .resource_monitor import ResourceMonitor
+
+        resource_monitor = ResourceMonitor(bus, settings)
+        resource_monitor.start()
+    except Exception:
+        log.exception("resource monitor failed to start")
+
+    try:
+        from .smart_home import SmartHome
+
+        smart_home = SmartHome(bus)
+    except Exception:
+        log.exception("smart home failed to start")
+
+    try:
+        from .lab import Lab
+
+        lab = Lab(bus)
+    except Exception:
+        log.exception("lab failed to start")
+
+    try:
+        from .tools import builtin  # registers built-in tools
+
+        builtin.wire(bus)
+    except Exception:
+        log.exception("tool registry failed to start")
+
+    conversation.wire()
+    log.info("wiring complete")
+
+
+async def shutdown() -> None:
+    if resource_monitor:
+        resource_monitor.stop()
+    if lab:
+        lab.stop()
+
+
+async def status_snapshot() -> dict:
+    return {
+        "name": "JARVIS",
+        "user": settings.user_name,
+        "memory": bool(memory),
+        "router": router.describe() if router else None,
+        "budget": budget.status() if budget else None,
+        "resources": resource_monitor.snapshot() if resource_monitor else None,
+    }
