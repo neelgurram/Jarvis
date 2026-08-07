@@ -127,6 +127,29 @@ async def on_chat_user(topic: str, data) -> None:
             reply = "Understood. I have cancelled that action, sir."
             await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "safety"})
             return
+        # Memory editing by voice: "forget/delete <something you remember>".
+        if intent.risk == "delete" and memory and re.search(
+            r"\b(forget|delete|remove|erase)\b", text, re.I
+        ):
+            words = {w for w in re.findall(r"[a-z]{4,}", text.lower())
+                     if w not in {"delete", "forget", "remove", "erase", "please",
+                                  "jarvis", "that", "from", "your", "memory", "always"}}
+            victim = None
+            for f in memory.get_facts():
+                blob = (f["key"] + " " + f["value"]).lower()
+                if any(w in blob for w in words):
+                    victim = f
+                    break
+            if victim:
+                memory.forget(victim["kind"], victim["key"])
+                memory.observe(text, session)  # capture any replacement fact
+                reply = "Done, sir. That memory has been removed."
+                memory.add_message("user", text, session)
+                memory.add_message("assistant", reply, session)
+                await bus.publish(
+                    "chat.reply", {"text": reply, "speak": True, "tier": "memory"}
+                )
+                return
 
     # Computer control (Phase 6): "open calculator", "search for X",
     # "delete <file>" — parsed to real tools; risky ones confirm on screen.

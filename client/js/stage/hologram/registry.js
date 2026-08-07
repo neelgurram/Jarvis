@@ -3,6 +3,8 @@
 //   build() -> { group: THREE.Group of part() meshes, animate?(dt, t) }
 // Missing model files skip cleanly; the viewer lists whatever registered.
 
+import { discoverGltfModels } from "./gltf-models.js";
+
 export const MODELS = new Map();
 
 export function registerModel(id, name, build) {
@@ -22,5 +24,6 @@ export async function loadAllModels() {
       )
     )
   );
+  await discoverGltfModels().catch(() => {}); // drop-in .glb assets (Phase 13)
   return MODELS;
 }

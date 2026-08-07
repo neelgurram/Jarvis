@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 # Objects the hologram viewer can build procedurally (client-side library).
 OBJECT_LIBRARY = {
     "ironman": ["iron man", "ironman", "the suit", "mark seven", "mark 7",
-                "iron man suit", "the armor", "armour"],
+                "iron man suit", "the armor", "armour",
+                # common Whisper mishearings
+                "ornman", "orman suit", "iron men", "irun man", "arman suit"],
     "pc": ["pc", "computer", "desktop", "how a pc works"],
     "gpu": ["gpu", "graphics card", "video card"],
     "cpu": ["cpu", "processor"],
