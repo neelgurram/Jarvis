@@ -58,6 +58,40 @@ _OPS = {
 }
 
 
+def try_instant(text: str) -> str | None:
+    """Millisecond answers for trivial intents — skips the LLM entirely.
+
+    Returns None when the request deserves real reasoning. Used by the
+    conversation core so "what time is it" never waits on a 7B model.
+    """
+    low = (text or "").lower().strip()
+    if not low:
+        return None
+    calc = _try_arithmetic(low)
+    if calc is not None:
+        return calc
+    if _hits(low, _IDENTITY_WORDS):
+        return (
+            f"I am JARVIS, {_NAME} — your local assistant. I coordinate the "
+            "hologram, whiteboard, tutor, smart home, and lab from one place."
+        )
+    if _hits(low, _JOKE_WORDS):
+        return random.choice(_JOKES)
+    if _hits(low, _STATUS_WORDS):
+        return "All systems are online and running within normal parameters, sir."
+    if _hits(low, _DATE_WORDS):
+        return f"Today is {datetime.now().strftime('%A, %B %d, %Y')}, sir."
+    if _hits(low, _TIME_WORDS):
+        return f"The time is {datetime.now().strftime('%H:%M')}, sir."
+    if _hits(low, _THANKS_WORDS):
+        return f"Of course, {_NAME}. A pleasure."
+    if _starts(low, _FAREWELL_WORDS):
+        return f"Until next time, {_NAME}."
+    if _starts(low, _GREETING_WORDS) and len(low.split()) <= 4:
+        return f"Good to see you, {_NAME}. How can I help."
+    return None
+
+
 def reply(messages: list[dict]) -> str:
     """Return a persona-correct response to the last user message. Never raises."""
     try:

@@ -19,10 +19,12 @@ smart_home = None
 lab = None
 tutor = None
 style_clone = None
+voice_pipeline = None
 
 
 async def startup(bus) -> None:
-    global memory, budget, router, resource_monitor, smart_home, lab, tutor, style_clone
+    global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
+        style_clone, voice_pipeline
 
     import asyncio
 
@@ -99,6 +101,17 @@ async def startup(bus) -> None:
     except Exception:
         log.exception("tool registry failed to start")
 
+    try:
+        if settings.voice_enabled:
+            from .voice.pipeline import VoicePipeline
+
+            voice_pipeline = VoicePipeline(bus, settings, resource_monitor)
+            voice_pipeline.start()
+        else:
+            log.info("voice pipeline disabled (JARVIS_VOICE=0)")
+    except Exception:
+        log.exception("voice pipeline failed to start")
+
     conversation.wire()
     log.info("wiring complete")
 
@@ -108,6 +121,8 @@ async def shutdown() -> None:
         resource_monitor.stop()
     if lab:
         lab.stop()
+    if voice_pipeline:
+        voice_pipeline.stop()
 
 
 async def status_snapshot() -> dict:
@@ -118,4 +133,5 @@ async def status_snapshot() -> dict:
         "router": router.describe() if router else None,
         "budget": budget.status() if budget else None,
         "resources": resource_monitor.snapshot() if resource_monitor else None,
+        "voice": voice_pipeline.status() if voice_pipeline else None,
     }

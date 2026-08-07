@@ -32,14 +32,58 @@ _UNAVAILABLE_MSG = (
 )
 
 
-def _load_model():
+def _load_model(size: str | None = None):
     """Lazily construct the int8 WhisperModel the first time it is needed."""
-    global _MODEL
+    global _MODEL, _MODEL_SIZE
     if not AVAILABLE:
         raise RuntimeError(_UNAVAILABLE_MSG)
+    if size and size != _MODEL_SIZE:
+        _MODEL, _MODEL_SIZE = None, size
     if _MODEL is None:
-        _MODEL = WhisperModel(_MODEL_SIZE, compute_type="int8")
+        from ..config import settings
+
+        _MODEL = WhisperModel(
+            _MODEL_SIZE,
+            compute_type="int8",
+            cpu_threads=settings.stt_cpu_threads,
+        )
     return _MODEL
+
+
+def preload(size: str | None = None) -> None:
+    """Warm the model so the first utterance isn't slow (Phase 2 latency)."""
+    _load_model(size)
+
+
+def transcribe_array(pcm_int16, samplerate: int = 16_000) -> tuple[str, float]:
+    """Transcribe raw PCM (int16 numpy array) directly — no temp files.
+
+    Returns (text, seconds_spent). Endpointing already happened upstream, so
+    whisper's internal VAD is off and beam search is minimal for latency.
+    """
+    import time
+
+    import numpy as np
+
+    model = _load_model()
+    audio = pcm_int16.astype(np.float32) / 32768.0
+    if samplerate != 16_000:  # linear resample — good enough for speech
+        n_out = int(len(audio) * 16_000 / samplerate)
+        audio = np.interp(
+            np.linspace(0, len(audio) - 1, n_out),
+            np.arange(len(audio)),
+            audio,
+        ).astype(np.float32)
+    t0 = time.perf_counter()
+    segments, _info = model.transcribe(
+        audio,
+        language="en",
+        beam_size=1,
+        condition_on_previous_text=False,
+        vad_filter=False,
+    )
+    text = "".join(segment.text for segment in segments).strip()
+    return text, time.perf_counter() - t0
 
 
 def transcribe(wav_path_or_bytes: Union[str, Path, bytes, bytearray]) -> str:

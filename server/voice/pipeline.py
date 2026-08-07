@@ -1,0 +1,308 @@
+"""The Idle Core — always-on wake word → VAD → STT → conversation (Phases 1-2).
+
+State machine on a dedicated worker thread fed by the PortAudio capture queue:
+
+    IDLE ──wake──▶ LISTENING ──VAD end──▶ TRANSCRIBING ──▶ chat.user ──▶ IDLE
+      ▲                                                      (reply spoken by
+      └── FOLLOWUP window (8 s after a spoken reply, no wake word needed) ◀──┘
+
+Policies (designed, not incidental):
+- During SPEAKING, VAD is ignored — only the wake word barges in (the mic hears
+  Piper; openWakeWord is robust to self-speech, VAD is not).
+- 250 ms grace after speech ends before the follow-up window opens (speaker tail).
+- Voice can never prevent boot: every failure degrades to browser voice with a
+  published `voice.mode` and a toast, and the watchdog restarts the mic loop.
+"""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+log = logging.getLogger("jarvis.voice.pipeline")
+
+# Whisper hallucinations on borderline audio — never forward these.
+_GARBAGE = {
+    "thank you.", "thanks for watching!", "thank you for watching!", "you", ".",
+    "bye.", "thanks.",
+}
+
+
+class VoicePipeline:
+    def __init__(self, bus, settings, resource_monitor=None) -> None:
+        self._bus = bus
+        self._settings = settings
+        self._gate = resource_monitor
+        self._capture = None
+        self._speaker = None
+        self._wake = None
+        self._endpointer = None
+        self._stt_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-stt")
+        self._worker: threading.Thread | None = None
+        self._running = threading.Event()
+        self._followup_from = 0.0   # window opens (after grace)
+        self._followup_until = 0.0  # window closes
+        self._restarts = 0
+        self._state = "off"
+        self.mode = {"stt": "browser", "tts": "browser", "wake": False, "reason": ""}
+
+    # ------------------------------------------------------------------ start
+    def start(self) -> None:
+        """Called from wiring inside the running event loop."""
+        from . import audio_io, speaker as speaker_mod, stt, vad, wake
+
+        s = self._settings
+        reasons: list[str] = []
+
+        # Piper output path (independent of mic input — mixed modes are legal).
+        try:
+            self._speaker = speaker_mod.PiperSpeaker(
+                self._bus, s.voices_dir, s.piper_voice, s.audio_output_device
+            )
+            self.mode["tts"] = "local"
+        except Exception as e:
+            reasons.append(f"tts: {e}")
+            log.warning("local TTS unavailable: %s", e)
+
+        # Mic input path: wake + VAD + STT.
+        try:
+            if not wake.AVAILABLE or not wake.models_present():
+                raise RuntimeError(
+                    "openWakeWord models missing — run: python scripts/voice_check.py"
+                )
+            if not vad.AVAILABLE:
+                raise RuntimeError("pysilero-vad not installed")
+            if not stt.AVAILABLE:
+                raise RuntimeError("faster-whisper not installed")
+            self._wake = wake.WakeDetector(s.wake_model, s.wake_threshold)
+            self._endpointer = vad.Endpointer(
+                threshold=s.vad_threshold,
+                end_silence_ms=s.endpoint_silence_ms,
+                max_utterance_s=s.max_utterance_s,
+            )
+            self._capture = audio_io.Capture(s.audio_input_device)
+            self._capture.start()
+            self.mode["stt"] = "local"
+            self.mode["wake"] = True
+        except Exception as e:
+            reasons.append(f"stt: {e}")
+            log.warning("local STT/wake unavailable: %s", e)
+
+        self.mode["reason"] = "; ".join(reasons)
+        self._state = "idle" if self.mode["stt"] == "local" else "off"
+
+        # Bus wiring (async side).
+        self._bus.subscribe("chat.ack", self._on_ack)
+        self._bus.subscribe("chat.reply", self._on_reply)
+        self._bus.subscribe("voice.interrupt", self._on_interrupt)
+        self._bus.subscribe("voice.speaking_end", self._on_speaking_end)
+        self._bus.subscribe("client.hello", self._on_hello)
+        self._bus.publish_soon("voice.mode", dict(self.mode))
+
+        if self.mode["stt"] == "local":
+            self._running.set()
+            self._worker = threading.Thread(
+                target=self._run_watchdog, name="voice-worker", daemon=True
+            )
+            self._worker.start()
+
+        if self.mode["stt"] == "local" or self.mode["tts"] == "local":
+            threading.Thread(
+                target=self._preload_stt, name="voice-preload", daemon=True
+            ).start()
+        log.info("voice pipeline: %s", self.mode)
+
+    def _preload_stt(self) -> None:
+        time.sleep(5)
+        if self._gate is not None:
+            ok, reason = self._gate.gate_ok("voice")
+            if not ok:
+                log.info("STT preload deferred (%s) — will lazy-load on first wake", reason)
+                return
+        try:
+            from . import stt
+
+            if stt.AVAILABLE and self.mode["stt"] == "local":
+                stt.preload(self._settings.stt_model)
+                log.info("whisper %s preloaded", self._settings.stt_model)
+        except Exception:
+            log.exception("STT preload failed")
+
+    # -------------------------------------------------------- async bus hooks
+    async def _on_ack(self, topic, data) -> None:
+        if self._speaker and (data or {}).get("speak"):
+            self._speaker.speak(data.get("text", ""), final=False)
+
+    async def _on_reply(self, topic, data) -> None:
+        if self._speaker and (data or {}).get("speak"):
+            self._speaker.speak(data.get("text", ""), final=True)
+
+    async def _on_interrupt(self, topic, data) -> None:
+        if self._speaker:
+            self._speaker.stop()
+
+    async def _on_speaking_end(self, topic, data) -> None:
+        d = data or {}
+        if d.get("final") and not d.get("interrupted") and self.mode["stt"] == "local":
+            now = time.monotonic()
+            self._followup_from = now + 0.25  # speaker-tail grace
+            self._followup_until = now + self._settings.followup_window_s
+            self._bus.publish_soon(
+                "voice.listening", {"on": True, "follow_up": True}
+            )
+
+    async def _on_hello(self, topic, data) -> None:
+        self._bus.publish_soon("voice.mode", dict(self.mode))
+
+    # -------------------------------------------------------- worker (thread)
+    def _run_watchdog(self) -> None:
+        while self._running.is_set():
+            try:
+                self._run_state_machine()
+                return  # clean exit
+            except Exception:
+                log.exception("voice worker crashed")
+                self._restarts += 1
+                if self._restarts > 5:
+                    self.mode.update({"stt": "browser", "wake": False,
+                                      "reason": "worker crashed repeatedly"})
+                    self._bus.publish_threadsafe("voice.mode", dict(self.mode))
+                    self._bus.publish_threadsafe(
+                        "voice.error",
+                        {"stage": "worker", "message": "voice input disabled after repeated faults"},
+                    )
+                    return
+                time.sleep(min(2 ** self._restarts, 30))
+                try:
+                    self._capture.stop()
+                    self._capture.start()
+                except Exception:
+                    pass
+
+    def _run_state_machine(self) -> None:
+        import queue as q
+
+        s = self._settings
+        listening = False
+        t_wake = t_speech_end = 0.0
+
+        while self._running.is_set():
+            try:
+                frame = self._capture.frames.get(timeout=0.5)
+            except q.Empty:
+                # Follow-up window expiry housekeeping while silent.
+                if listening is False and self._followup_until and \
+                        time.monotonic() > self._followup_until:
+                    self._followup_until = 0.0
+                    self._bus.publish_threadsafe("voice.listening", {"on": False})
+                continue
+
+            now = time.monotonic()
+            speaking = bool(self._speaker and self._speaker.speaking)
+
+            if speaking:
+                # Policy: only the wake word can barge in while he talks.
+                if self._wake.triggered(self._wake.process(frame)):
+                    log.info("barge-in: wake during speech")
+                    self._speaker.stop()
+                    self._followup_until = 0.0
+                    listening = True
+                    self._endpointer.reset()
+                    t_wake = now
+                    self._publish_wake(1.0)
+                continue
+
+            if not listening:
+                in_followup = self._followup_from <= now <= self._followup_until
+                if in_followup:
+                    # No wake word needed — VAD alone opens capture.
+                    utterance = self._endpointer.feed(frame)
+                    if self._endpointer.collecting:
+                        listening = True
+                        t_wake = now
+                    elif utterance is not None:
+                        listening = False
+                        self._handle_utterance(utterance, t_wake or now)
+                    if now > self._followup_until and not self._endpointer.collecting:
+                        self._followup_until = 0.0
+                        self._bus.publish_threadsafe("voice.listening", {"on": False})
+                    continue
+                score = self._wake.process(frame)
+                if self._wake.triggered(score):
+                    listening = True
+                    self._endpointer.reset()
+                    t_wake = now
+                    self._publish_wake(score)
+                continue
+
+            # LISTENING: endpoint the utterance.
+            utterance = self._endpointer.feed(frame)
+            if utterance is not None:
+                listening = False
+                t_speech_end = now
+                self._bus.publish_threadsafe("voice.listening", {"on": False})
+                self._handle_utterance(utterance, t_wake, t_speech_end)
+            elif now - t_wake > s.max_utterance_s + 5:
+                listening = False  # armed but nobody spoke
+                self._endpointer.reset()
+                self._bus.publish_threadsafe("voice.listening", {"on": False})
+
+    def _publish_wake(self, score: float) -> None:
+        self._state = "listening"
+        self._bus.publish_threadsafe("voice.wake", {"score": round(score, 3), "ts": time.time()})
+        self._bus.publish_threadsafe("voice.listening", {"on": True, "follow_up": False})
+
+    def _handle_utterance(self, pcm, t_wake: float, t_end: float = 0.0) -> None:
+        """Blocking STT on the worker (sub-second); then into the conversation."""
+        from . import stt
+
+        self._state = "transcribing"
+        self._followup_until = 0.0
+        try:
+            future = self._stt_pool.submit(stt.transcribe_array, pcm)
+            text, stt_s = future.result(timeout=30)
+        except Exception:
+            log.exception("transcription failed")
+            self._bus.publish_threadsafe(
+                "voice.error", {"stage": "stt", "message": "transcription failed"}
+            )
+            self._state = "idle"
+            return
+        self._state = "idle"
+
+        cleaned = text.strip()
+        if len(cleaned) < 2 or cleaned.lower() in _GARBAGE:
+            log.info("dropped garbage transcript: %r", cleaned)
+            return
+        audio_s = len(pcm) / 16_000
+        log.info(
+            "voice timings: audio=%.1fs stt=%dms text=%r",
+            audio_s, int(stt_s * 1000), cleaned,
+        )
+        self._bus.publish_threadsafe(
+            "voice.transcript",
+            {"text": cleaned, "audio_s": round(audio_s, 2),
+             "stt_ms": int(stt_s * 1000), "model": self._settings.stt_model},
+        )
+        self._bus.publish_threadsafe(
+            "chat.user", {"text": cleaned, "session": "default", "source": "voice"}
+        )
+
+    # ------------------------------------------------------------------ misc
+    def status(self) -> dict:
+        return {
+            "mode": dict(self.mode),
+            "state": self._state,
+            "stt_model": self._settings.stt_model,
+            "wake_model": self._settings.wake_model,
+            "restarts": self._restarts,
+        }
+
+    def stop(self) -> None:
+        self._running.clear()
+        if self._capture:
+            self._capture.stop()
+        if self._speaker:
+            self._speaker.shutdown()
+        self._stt_pool.shutdown(wait=False)

@@ -22,6 +22,21 @@ automatically uses your local model as Tier 1. Copy `.env.example` → `.env` to
 Grok / Perplexity keys later — every paid call passes through the budget governor
 ($5.00/month hard cap per API, separate caps, automatic local fallback).
 
+### The real voice (recommended)
+
+```bash
+pip install -r requirements-voice.txt
+python scripts/voice_check.py     # verifies deps + downloads models (~1.5 GB total)
+python run.py
+```
+
+Then just say **"Hey Jarvis…"** — always-on local wake word (openWakeWord),
+Silero VAD, faster-whisper transcription, and the British `en_GB-alan-medium`
+Piper voice speaking through your speakers. Follow-up window (no wake word for
+8 s after a reply), barge-in interruption (say "Hey Jarvis" while he talks),
+and trivial queries (time, math, greetings) answer instantly without the LLM.
+Everything degrades to browser voice automatically if anything is missing.
+
 ## Try saying (or typing)
 
 - *"Jarvis, teach me how a PC works"* — tutor + whiteboard + hologram open together

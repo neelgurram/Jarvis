@@ -46,6 +46,21 @@ class Settings:
     ram_gate_pct: float = 88.0
     battery_gate_pct: float = 20.0
 
+    # Local voice pipeline (Phases 1, 2, 23)
+    voice_enabled: bool = os.getenv("JARVIS_VOICE", "1") == "1"
+    wake_model: str = os.getenv("JARVIS_WAKE_MODEL", "hey_jarvis_v0.1")
+    wake_threshold: float = float(os.getenv("JARVIS_WAKE_THRESHOLD", "0.5"))
+    stt_model: str = os.getenv("JARVIS_STT_MODEL", "base")
+    stt_cpu_threads: int = 4
+    vad_threshold: float = 0.5
+    endpoint_silence_ms: int = 700
+    max_utterance_s: float = 15.0
+    followup_window_s: float = 8.0
+    piper_voice: str = os.getenv("JARVIS_PIPER_VOICE", "en_GB-alan-medium")
+    voices_dir: Path = field(default_factory=lambda: DATA_DIR / "voices")
+    audio_input_device: str = os.getenv("JARVIS_AUDIO_IN", "")
+    audio_output_device: str = os.getenv("JARVIS_AUDIO_OUT", "")
+
     db_path: Path = field(default_factory=lambda: DATA_DIR / "jarvis.db")
 
 

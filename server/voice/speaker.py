@@ -1,0 +1,159 @@
+"""Piper playback engine — JARVIS's actual voice (master plan Phase 23).
+
+Holds a loaded PiperVoice in-process (the CLI path reloads the 60 MB model per
+call — too slow for conversation). Synthesizes sentence-by-sentence so audio
+starts while later sentences are still rendering, streams PCM to the speakers,
+and publishes a real RMS envelope as `voice.level` at ~20 Hz so the client orb
+deforms to the genuine amplitude of his voice.
+
+Interruption: `stop()` sets a flag checked per ~46 ms chunk — barge-in halts
+audio in under 50 ms and flushes anything queued.
+"""
+from __future__ import annotations
+
+import logging
+import queue
+import re
+import threading
+import time
+from pathlib import Path
+
+log = logging.getLogger("jarvis.voice.speaker")
+
+try:
+    import numpy as np
+    from piper import PiperVoice
+
+    AVAILABLE = True
+    _import_error = ""
+except Exception as e:  # pragma: no cover - import guard
+    AVAILABLE = False
+    _import_error = str(e)
+
+from . import audio_io
+
+_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
+CHUNK = 1024               # samples per playback write (~46 ms @ 22.05 kHz)
+LEVEL_INTERVAL = 0.05      # 20 Hz orb feed
+RMS_FULL_SCALE = 6000.0    # int16 RMS that maps to level 1.0 (tuned for Piper)
+
+
+def find_voice(voices_dir: Path, name: str) -> Path | None:
+    for candidate in (voices_dir / f"{name}.onnx", *voices_dir.glob(f"**/{name}.onnx")):
+        if candidate.exists():
+            return candidate
+    return None
+
+
+class PiperSpeaker:
+    def __init__(self, bus, voices_dir: Path, voice_name: str, output_device: str = "") -> None:
+        if not AVAILABLE:
+            raise RuntimeError(f"piper unavailable: {_import_error}")
+        voice_path = find_voice(voices_dir, voice_name)
+        if voice_path is None:
+            raise RuntimeError(
+                f"Piper voice {voice_name!r} not found in {voices_dir}. "
+                f"Download with: cd {voices_dir} && python -m piper.download_voices {voice_name}"
+            )
+        self._bus = bus
+        self._voice = PiperVoice.load(str(voice_path))
+        self._samplerate = int(self._voice.config.sample_rate)
+        self._output_device = output_device
+        self._queue: queue.Queue = queue.Queue()
+        self._stop_flag = threading.Event()
+        self._speaking = threading.Event()
+        self._thread = threading.Thread(
+            target=self._worker, name="voice-speaker", daemon=True
+        )
+        self._thread.start()
+        log.info("Piper voice %s loaded (%d Hz)", voice_name, self._samplerate)
+
+    # ------------------------------------------------------------- public API
+    @property
+    def speaking(self) -> bool:
+        return self._speaking.is_set()
+
+    def speak(self, text: str, final: bool = True) -> None:
+        text = (text or "").strip()
+        if text:
+            self._queue.put((text, final))
+
+    def stop(self) -> None:
+        """Barge-in: halt current audio and flush everything queued."""
+        self._stop_flag.set()
+        try:
+            while True:
+                self._queue.get_nowait()
+        except queue.Empty:
+            pass
+
+    def shutdown(self) -> None:
+        self.stop()
+        self._queue.put(None)
+
+    # ---------------------------------------------------------------- worker
+    def _worker(self) -> None:
+        player = None
+        while True:
+            item = self._queue.get()
+            if item is None:
+                break
+            text, final = item
+            self._stop_flag.clear()
+            self._speaking.set()
+            self._bus.publish_threadsafe("voice.speaking_start", {"final": final})
+            interrupted = False
+            try:
+                if player is None:
+                    player = audio_io.Player(self._samplerate, self._output_device)
+                interrupted = self._render_and_play(text, player)
+            except Exception:
+                log.exception("speaker fault — dropping utterance")
+                try:
+                    if player:
+                        player.close()
+                except Exception:
+                    pass
+                player = None
+            finally:
+                self._speaking.clear()
+                self._bus.publish_threadsafe(
+                    "voice.speaking_end", {"interrupted": interrupted, "final": final}
+                )
+                self._bus.publish_threadsafe("voice.level", {"level": 0.0})
+        if player:
+            player.close()
+
+    def _render_and_play(self, text: str, player: "audio_io.Player") -> bool:
+        """Sentence-streamed synthesis + playback. Returns True if interrupted."""
+        last_level = 0.0
+        for sentence in _SENTENCE_RE.split(text):
+            if not sentence.strip():
+                continue
+            if self._stop_flag.is_set():
+                return True
+            for pcm in self._synthesize(sentence.strip()):
+                for i in range(0, len(pcm), CHUNK):
+                    if self._stop_flag.is_set():
+                        return True
+                    chunk = pcm[i : i + CHUNK]
+                    player.write(chunk)
+                    now = time.monotonic()
+                    if now - last_level >= LEVEL_INTERVAL:
+                        rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2)))
+                        self._bus.publish_threadsafe(
+                            "voice.level", {"level": min(1.0, rms / RMS_FULL_SCALE)}
+                        )
+                        last_level = now
+        return False
+
+    def _synthesize(self, sentence: str):
+        """Yield int16 numpy arrays; supports piper 1.3 and 1.2 APIs."""
+        try:  # piper >= 1.3: synthesize() yields AudioChunk objects
+            for chunk in self._voice.synthesize(sentence):
+                yield np.frombuffer(chunk.audio_int16_bytes, dtype=np.int16)
+            return
+        except AttributeError:
+            pass
+        for raw in self._voice.synthesize_stream_raw(sentence):  # piper 1.2
+            yield np.frombuffer(raw, dtype=np.int16)

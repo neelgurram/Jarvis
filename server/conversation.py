@@ -47,6 +47,21 @@ async def on_chat_user(topic: str, data) -> None:
             await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "safety"})
             return
 
+    # Instant path: trivial intents answer in milliseconds, no LLM (Phase 2
+    # latency rule — asking the time must never wait on a 7B model).
+    if intent.path == "fast" and not intent.modules:
+        from .brains.offline_brain import try_instant
+
+        instant = try_instant(text)
+        if instant is not None:
+            if memory:
+                memory.add_message("user", text, session)
+                memory.add_message("assistant", instant, session)
+            await bus.publish(
+                "chat.reply", {"text": instant, "speak": True, "tier": "instant"}
+            )
+            return
+
     if intent.path in ("deep", "live"):
         await bus.publish(
             "chat.ack", {"text": persona.acknowledgment(), "speak": True}

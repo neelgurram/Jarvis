@@ -44,9 +44,59 @@ _UNAVAILABLE_MSG = (
 
 def _piper_command(voice: str, out_path: str) -> list[str]:
     """Build the Piper invocation, preferring the CLI, else the Python module."""
+    from ..config import settings
+
+    data_dir = ["--data-dir", str(settings.voices_dir)]
     if _PIPER_BIN:
-        return [_PIPER_BIN, "-m", voice, "-f", out_path]
-    return [sys.executable, "-m", "piper", "-m", voice, "-f", out_path]
+        return [_PIPER_BIN, "-m", voice, "-f", out_path, *data_dir]
+    return [sys.executable, "-m", "piper", "-m", voice, "-f", out_path, *data_dir]
+
+
+_VOICE_CACHE: dict = {}
+
+
+def _synthesize_python_api(text: str, voice: str) -> bytes | None:
+    """Fast path: cached in-process PiperVoice -> WAV bytes. None if unavailable.
+
+    Avoids the CLI's per-call model reload (1-2 s) — matters for remote clients
+    fetching /api/tts per reply.
+    """
+    try:
+        import io
+        import wave as wave_mod
+
+        import numpy as np
+        from piper import PiperVoice
+
+        from ..config import settings
+        from .speaker import find_voice
+
+        if voice not in _VOICE_CACHE:
+            path = find_voice(settings.voices_dir, voice)
+            if path is None:
+                return None
+            _VOICE_CACHE[voice] = PiperVoice.load(str(path))
+        pv = _VOICE_CACHE[voice]
+
+        parts: list[bytes] = []
+        try:
+            for chunk in pv.synthesize(text):
+                parts.append(chunk.audio_int16_bytes)
+        except AttributeError:  # piper 1.2 API
+            parts = list(pv.synthesize_stream_raw(text))
+        pcm = b"".join(parts)
+        if not pcm:
+            return None
+
+        buf = io.BytesIO()
+        with wave_mod.open(buf, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(int(pv.config.sample_rate))
+            w.writeframes(pcm)
+        return buf.getvalue()
+    except Exception:
+        return None
 
 
 def synthesize(text: str, voice: str = _DEFAULT_VOICE) -> bytes:
@@ -60,6 +110,10 @@ def synthesize(text: str, voice: str = _DEFAULT_VOICE) -> bytes:
     text = (text or "").strip()
     if not text:
         raise ValueError("nothing to synthesize: empty text")
+
+    wav = _synthesize_python_api(text, voice)
+    if wav is not None:
+        return wav
 
     out_path = None
     try:
