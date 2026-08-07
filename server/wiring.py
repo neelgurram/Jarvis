@@ -109,6 +109,13 @@ async def startup(bus) -> None:
         log.exception("whiteboard store failed to start")
 
     try:
+        from .app_window import AppWindowLauncher
+
+        AppWindowLauncher(bus)
+    except Exception:
+        log.exception("app-window launcher failed to start")
+
+    try:
         if settings.voice_enabled:
             from .voice.pipeline import VoicePipeline
 

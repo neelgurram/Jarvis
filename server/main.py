@@ -54,7 +54,8 @@ CLIENT_FWD_PATTERNS = (
 
 class ClientHub:
     def __init__(self) -> None:
-        self.clients: set[WebSocket] = set()
+        self.clients: set[WebSocket] = set()  # authenticated only
+        self.sockets: int = 0                 # every connection, incl. locked
 
     async def broadcast(self, topic: str, data) -> None:
         if not self.clients:
@@ -189,6 +190,7 @@ async def ws_endpoint(ws: WebSocket):
     import hmac
 
     await ws.accept()
+    hub.sockets += 1
     authed = not settings.pin
     if authed:
         hub.clients.add(ws)
@@ -230,6 +232,7 @@ async def ws_endpoint(ws: WebSocket):
     except WebSocketDisconnect:
         pass
     finally:
+        hub.sockets -= 1
         hub.clients.discard(ws)
         log.info("client disconnected (%d online)", len(hub.clients))
 
