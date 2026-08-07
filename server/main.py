@@ -15,8 +15,18 @@ import json
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse, Response
+
+
+def _pin_ok(request: "Request") -> bool:
+    import hmac
+
+    from .config import settings as s
+
+    return not s.pin or hmac.compare_digest(
+        request.headers.get("x-jarvis-pin", ""), s.pin
+    )
 from fastapi.staticfiles import StaticFiles
 
 from .config import CLIENT_DIR, settings
@@ -101,14 +111,18 @@ async def hologram_display():
 
 
 @app.get("/api/status")
-async def status():
+async def status(request: Request):
     from . import wiring
 
+    if not _pin_ok(request):
+        return JSONResponse({"error": "access code required"}, status_code=401)
     return JSONResponse(await wiring.status_snapshot())
 
 
 @app.get("/api/tts")
-async def tts_endpoint(text: str = "", voice: str = ""):
+async def tts_endpoint(request: Request, text: str = "", voice: str = ""):
+    if not _pin_ok(request):
+        return JSONResponse({"error": "access code required"}, status_code=401)
     """Synthesize speech with the local Piper voice (Phase 23).
 
     Used by remote clients (which can't hear the host's speakers) and by
@@ -129,7 +143,9 @@ async def tts_endpoint(text: str = "", voice: str = ""):
 
 
 @app.post("/api/budget/simulate")
-async def budget_simulate(payload: dict):
+async def budget_simulate(payload: dict, request: Request = None):
+    if request is not None and not _pin_ok(request):
+        return JSONResponse({"error": "access code required"}, status_code=401)
     """Prove the Phase 5 hard cap without spending a cent.
 
     Body: {"api": "grok"|"perplexity"|"gen3d", "amount": 4.0} books simulated
@@ -170,9 +186,17 @@ async def budget_simulate(payload: dict):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    import hmac
+
     await ws.accept()
-    hub.clients.add(ws)
-    log.info("client connected (%d online)", len(hub.clients))
+    authed = not settings.pin
+    if authed:
+        hub.clients.add(ws)
+        await ws.send_text(json.dumps({"topic": "auth.result", "data": {"ok": True}}))
+        log.info("client connected (%d online)", len(hub.clients))
+    else:
+        await ws.send_text(json.dumps({"topic": "auth.required", "data": {}}))
+    bad_attempts = 0
     try:
         while True:
             raw = await ws.receive_text()
@@ -181,6 +205,23 @@ async def ws_endpoint(ws: WebSocket):
                 topic, data = msg.get("topic", ""), msg.get("data", {})
             except (json.JSONDecodeError, AttributeError):
                 continue
+
+            if not authed:
+                # Unauthenticated sockets may ONLY attempt the access code.
+                if topic == "auth":
+                    ok = hmac.compare_digest(str(data.get("pin", "")), settings.pin)
+                    if ok:
+                        authed = True
+                        hub.clients.add(ws)
+                        log.info("client authenticated (%d online)", len(hub.clients))
+                    else:
+                        bad_attempts += 1
+                        await asyncio.sleep(min(bad_attempts, 5))  # brute-force damper
+                    await ws.send_text(
+                        json.dumps({"topic": "auth.result", "data": {"ok": ok}})
+                    )
+                continue
+
             if topic in CLIENT_PUB_ALLOW:
                 # Fire-and-forget: a long-running handler (e.g. a conversation
                 # awaiting a safety confirmation) must never block this receive

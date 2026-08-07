@@ -6,6 +6,7 @@
 import { JBus } from "./core/bus.js";
 import { Quality } from "./core/quality.js";
 import { Sound } from "./core/sound.js";
+import "./ui/lock.js";
 import "./ui/shell.js";
 import "./ui/toast.js";
 import "./ui/confirm.js";

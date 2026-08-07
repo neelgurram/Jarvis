@@ -29,13 +29,25 @@ function connect() {
   ws.onopen = () => {
     reconnectDelay = 500;
     dispatch("_link", { up: true });
-    queue.forEach((m) => ws.send(m));
-    queue = [];
-    JBus.send("client.hello", { ua: navigator.userAgent });
+    // Access code first — the server ignores everything else until authed.
+    const pin = localStorage.getItem("jarvis.pin");
+    if (pin) ws.send(JSON.stringify({ topic: "auth", data: { pin } }));
   };
   ws.onmessage = (ev) => {
     try {
       const { topic, data } = JSON.parse(ev.data);
+      if (topic === "auth.result") {
+        if (data.ok) {
+          queue.forEach((m) => ws.send(m));
+          queue = [];
+          JBus.send("client.hello", { ua: navigator.userAgent });
+        } else {
+          localStorage.removeItem("jarvis.pin");
+        }
+      }
+      if (topic === "auth.required" && !localStorage.getItem("jarvis.pin")) {
+        dispatch("_lock", {}); // no stored code — raise the lock screen
+      }
       dispatch(topic, data);
     } catch (e) { console.error("[JBus] bad message", e); }
   };
@@ -64,6 +76,11 @@ export const JBus = {
     const msg = JSON.stringify({ topic, data });
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(msg);
     else queue.push(msg);
+  },
+  tryPin(pin) {
+    localStorage.setItem("jarvis.pin", pin);
+    if (ws && ws.readyState === WebSocket.OPEN)
+      ws.send(JSON.stringify({ topic: "auth", data: { pin } }));
   },
   emitLocal: dispatch,
   connect,
