@@ -10,7 +10,7 @@ export function registerModel(id, name, build) {
 }
 
 export const MODEL_IDS = [
-  "pc", "gpu", "cpu", "engine", "rocket", "solar_system", "heart",
+  "ironman", "pc", "gpu", "cpu", "engine", "rocket", "solar_system", "heart",
   "brain", "molecule", "dna", "atom", "drone", "arc_reactor", "turbine",
 ];
 

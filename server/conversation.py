@@ -62,6 +62,37 @@ async def on_chat_user(topic: str, data) -> None:
         return
 
     intent = classify(text)
+
+    # Honest hologram fallback: a specific object was requested but isn't in
+    # the library — say so plainly, never promise a projection we can't render.
+    if "hologram" in intent.modules and intent.hologram_object is None:
+        t_low = text.lower()
+        m = re.search(
+            r"(?:hologram|projection|schematic|3d model)s? of (?:the |an? )?"
+            r"([a-z0-9][a-z0-9 \-]{1,40})",
+            t_low,
+        ) or re.search(
+            r"(?:show me|pull up|project) (?:the |an? |some )?"
+            r"(?!hologram|projection)([a-z0-9][a-z0-9 \-]{1,40})",
+            t_low,
+        )
+        if m:
+            wanted = m.group(1).strip().rstrip(".?!")
+            reply = (
+                f"I don't have a {wanted} schematic in the library yet, sir. "
+                "I can project the Iron Man suit, a PC, graphics card, "
+                "processor, engine, rocket, the solar system, a heart, brain, "
+                "DNA, a caffeine molecule, an atom, a drone, the arc reactor, "
+                "or a turbofan."
+            )
+            if memory:
+                memory.add_message("user", text, session)
+                memory.add_message("assistant", reply, session)
+            await bus.publish(
+                "chat.reply", {"text": reply, "speak": True, "tier": "system"}
+            )
+            return
+
     await bus.publish("chat.thinking", {"path": intent.path})
 
     # Open the right surfaces immediately — the switchboard never waits on the LLM.
@@ -69,6 +100,23 @@ async def on_chat_user(topic: str, data) -> None:
         await bus.publish("ui.open", {"panel": module, "context": text})
     if intent.hologram_object:
         await bus.publish("hologram.load", {"object": intent.hologram_object, "source": "voice"})
+        # Pure projection request (no teaching): deterministic reply — the LLM
+        # must never freestyle-narrate what the viewer did or didn't load.
+        if "tutor" not in intent.modules and "whiteboard" not in intent.modules:
+            nice = {
+                "ironman": "Iron Man suit", "pc": "desktop PC schematic",
+                "gpu": "graphics card", "cpu": "processor",
+                "solar_system": "solar system", "arc_reactor": "arc reactor",
+                "dna": "DNA double helix",
+            }.get(intent.hologram_object, intent.hologram_object.replace("_", " "))
+            reply = f"Projecting the {nice}, sir."
+            if memory:
+                memory.add_message("user", text, session)
+                memory.add_message("assistant", reply, session)
+            await bus.publish(
+                "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
+            )
+            return
 
     # Risky requests: confirm BEFORE any action or promise.
     if intent.risk:
