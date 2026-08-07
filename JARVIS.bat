@@ -20,5 +20,11 @@ for /l %%i in (1,1,40) do (
 )
 
 :open
-start "" msedge --app=http://localhost:8020/ --window-size=1440,900
+set "EDGE=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
+if not exist "%EDGE%" set "EDGE=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
+if exist "%EDGE%" (
+  start "" "%EDGE%" --app=http://localhost:8020/ --window-size=1440,900
+) else (
+  start "" http://localhost:8020/
+)
 exit /b 0

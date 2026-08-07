@@ -13,11 +13,34 @@ import logging
 import subprocess
 import time
 
+from pathlib import Path
+
 from .config import settings
 
 log = logging.getLogger("jarvis.appwindow")
 
-_APP_CMD = 'start "" msedge --app=http://localhost:8020/ --window-size=1440,900'
+_URL = "http://localhost:8020/"
+
+
+def _launch_window() -> None:
+    """Open the app window. Full msedge path — `start msedge` silently fails
+    on this machine (no App Paths alias). Falls back to the default browser."""
+    import os
+
+    for candidate in (
+        Path(os.environ.get("ProgramFiles(x86)", "C:/Program Files (x86)"))
+        / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("ProgramFiles", "C:/Program Files"))
+        / "Microsoft/Edge/Application/msedge.exe",
+    ):
+        if candidate.exists():
+            subprocess.Popen(
+                [str(candidate), f"--app={_URL}", "--window-size=1440,900"]
+            )
+            return
+    import webbrowser
+
+    webbrowser.open(_URL)  # plain browser tab — better than nothing
 
 
 class AppWindowLauncher:
@@ -36,7 +59,7 @@ class AppWindowLauncher:
             return
         self._last_launch = now
         try:
-            subprocess.Popen(_APP_CMD, shell=True)
+            _launch_window()
             log.info("display summoned by spoken command")
         except Exception:
             log.exception("failed to launch app window")
@@ -64,7 +87,7 @@ class AppWindowLauncher:
             return
         self._last_launch = now
         try:
-            subprocess.Popen(_APP_CMD, shell=True)
+            _launch_window()
             log.info("wake with no display connected — summoning the app window")
         except Exception:
             log.exception("failed to launch app window")
