@@ -1,7 +1,7 @@
 // JARVIS service worker (Phase 24) — offline-capable app shell.
 // vendor/fonts/assets: cache-first (immutable, versioned by CACHE bump).
 // app code: network-first so development and updates stay fresh.
-const CACHE = "jarvis-v2"; // v2: custom hologram models (ironman.glb + index.json)
+const CACHE = "jarvis-v3"; // v3: ironman.glb replaced with 2.2M-tri Mark 85 (old model -> ironman_action.glb)
 const PRECACHE = [
   "/", "/manifest.webmanifest",
   "/vendor/three/three.module.js",

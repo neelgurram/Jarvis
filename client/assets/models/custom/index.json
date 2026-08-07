@@ -2,8 +2,14 @@
   "models": [
     {
       "id": "ironman",
-      "name": "Iron Man (Mark armor)",
-      "file": "ironman.glb",
+      "name": "Iron Man — Mark 85",
+      "file": "ironman.glb?v=2",
+      "scale": 1
+    },
+    {
+      "id": "ironman_action",
+      "name": "Iron Man (action pose)",
+      "file": "ironman_action.glb",
       "scale": 1
     }
   ]

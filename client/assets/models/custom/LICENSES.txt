@@ -21,3 +21,26 @@ Walt Disney Company. Treat it as an unlicensed fan asset: fine for
 personal, non-commercial demo use on your own machine; do NOT redistribute
 it, sell it, or ship it in a commercial product. If this project ever
 becomes commercial, replace this asset with an original or licensed model.
+
+ironman_action.glb
+------------------
+The former ironman.glb ("HD Ironman", see the entry above — same provenance,
+same unlicensed-fan-asset caveats). Renamed 2026-08-07 when a higher-detail
+standing model took over the "ironman" slot; kept as the action-pose variant.
+
+ironman.glb (current — replaced the entry above on 2026-08-07)
+--------------------------------------------------------------
+"Iron Man Mark 85" by LLIypuk (sketchfab.com/LLIypuk) — 2,245,392 triangles,
+1,206,875 vertices, 28 meshes, 11 PBR materials, 4 texture images. Standing
+neutral pose. 68 MB.
+
+Source (fetched 2026-08-07, direct HTTP, no account, via the Objaverse
+public mirror of Sketchfab-downloadable models):
+  https://huggingface.co/datasets/allenai/objaverse/resolve/main/glbs/000-093/8da781aa74024366844b36444c650d69.glb
+  Sketchfab uid: 8da781aa74024366844b36444c650d69
+  Sketchfab page: https://sketchfab.com/3d-models/none-8da781aa74024366844b36444c650d69
+
+License: CC Attribution (CC BY 4.0) — free to use and adapt WITH credit to
+the author (LLIypuk). Note the model itself is fan art of a character owned
+by Marvel Entertainment / The Walt Disney Company: fine for a personal demo,
+do not sell or ship commercially without replacing it.

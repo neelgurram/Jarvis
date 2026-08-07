@@ -168,8 +168,23 @@ function hologramize(g, source, entry, displayName) {
   });
   if (!meshes.length) throw new Error("no meshes");
 
-  // ---- normalization from the whole-model Box3 ----
-  const box = new THREE.Box3().setFromObject(source);
+  // ---- measure the KEPT meshes (drives both framing and ranking) ----
+  const ranked = meshes.map((mesh) => {
+    const b = new THREE.Box3().setFromObject(mesh);
+    const sz = b.getSize(new THREE.Vector3());
+    return {
+      mesh,
+      box: b,
+      center: b.getCenter(new THREE.Vector3()),
+      volume: Math.max(1e-12, sz.x * sz.y * sz.z),
+    };
+  });
+
+  // ---- normalization from the kept meshes' union Box3 ----
+  // Not setFromObject(source): a mesh skipped above (e.g. a long repulsor
+  // beam) must not inflate the frame and shrink the actual model.
+  const box = new THREE.Box3();
+  for (const r of ranked) box.union(r.box);
   const sphere = box.getBoundingSphere(new THREE.Sphere());
   let s = sphere.radius > 1e-6 ? 1.3 / sphere.radius : 1;
   s *= entry.scale; // user fine-tune multiplies the auto fit
@@ -178,16 +193,6 @@ function hologramize(g, source, entry, displayName) {
   const yOff = -1.2; // feet on the pedestal ring
   const sizeN = box.getSize(new THREE.Vector3()).multiplyScalar(s);
 
-  // ---- rank meshes by world-space bbox volume ----
-  const ranked = meshes.map((mesh) => {
-    const b = new THREE.Box3().setFromObject(mesh);
-    const sz = b.getSize(new THREE.Vector3());
-    return {
-      mesh,
-      center: b.getCenter(new THREE.Vector3()),
-      volume: Math.max(1e-12, sz.x * sz.y * sz.z),
-    };
-  });
   ranked.sort((a, b) => b.volume - a.volume);
 
   // "Tiny" is judged against the LARGEST mesh, not the whole-model bbox: a
