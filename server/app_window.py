@@ -71,11 +71,14 @@ class AppWindowLauncher:
         if len(hub.clients) > 0:
             return  # a live, unlocked display exists — nothing to do
 
-        if hub.sockets == 0 and now - self._last_launch >= 60:
+        # No unlocked display: whenever we're about to ask for the code, a
+        # keypad MUST actually be in front of the user. Locked/hidden/stale
+        # windows don't count — launch a fresh one (20s anti-spam only).
+        if now - self._last_launch >= 20:
             self._last_launch = now
             try:
                 _launch_window()
-                log.info("wake with no display connected — summoning the app window")
+                log.info("summoning the app window (no unlocked display)")
             except Exception:
                 log.exception("failed to launch app window")
                 return
