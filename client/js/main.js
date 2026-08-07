@@ -109,6 +109,12 @@ if (HOLO_DISPLAY) {
   setTimeout(() => clearInterval(tryOpen), 15000);
 }
 
+/* ---------- PWA service worker (Phase 24) ---------- */
+if ("serviceWorker" in navigator && location.hostname !== "localhost") {
+  // Registered off-localhost only (iPad/Tailscale) — dev stays cache-free.
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
 /* ---------- debug overlay (?debug=1) ---------- */
 if (new URLSearchParams(location.search).has("debug")) {
   const el = document.createElement("div");
