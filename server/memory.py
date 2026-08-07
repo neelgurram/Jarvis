@@ -75,6 +75,21 @@ _PREF_RE = re.compile(
 )
 _REMEMBER_RE = re.compile(r"\bremember(?:\s+that)?\s+([^\n]{3,240})", re.IGNORECASE)
 
+# Standing instructions — "from now on...", "I want you to always..." — these
+# are how Neel tunes JARVIS by voice, and they must stick forever.
+_INSTRUCTION_RE = re.compile(
+    r"\b(?:from now on[, ]*|going forward[, ]*)?"
+    r"(?:i (?:want|need) you to|you should(?: always)?|always|whenever i ask"
+    r"(?: you)?(?: a question| something)?[, ]*(?:i want you to)?)\s+"
+    r"([^\n]{4,200})",
+    re.IGNORECASE,
+)
+_INSTRUCTION_TRIGGER = re.compile(
+    r"\bfrom now on\b|\bgoing forward\b|\bi (?:want|need) you to\b|"
+    r"\byou should always\b|\bwhenever i ask\b",
+    re.IGNORECASE,
+)
+
 _PREF_VERBS = {
     "prefer": "prefers",
     "like": "likes",
@@ -189,10 +204,21 @@ class Memory:
         return [dict(r) for r in rows]
 
     def context_block(self, session: str) -> str:
-        """Compact system-prompt block of durable facts, capped near 600 chars."""
-        facts = [f for f in self.get_facts() if not f["kind"].startswith("style_")]
+        """Compact system-prompt block: standing instructions + durable facts."""
+        all_facts = [f for f in self.get_facts() if not f["kind"].startswith("style_")]
+        instructions = [f for f in all_facts if f["kind"] == "instruction"]
+        facts = [f for f in all_facts if f["kind"] != "instruction"]
+
+        prefix = ""
+        if instructions:
+            instructions.sort(key=lambda f: -f["ts"])
+            lines = "; ".join(f["value"] for f in instructions[:6])[:400]
+            prefix = (
+                f"Standing instructions from {_USER_NAME} — follow these in every "
+                f"reply: {lines}.\n"
+            )
         if not facts:
-            return ""
+            return prefix.strip()
         items: list[str] = []
         # Identity first so the model always knows who it is speaking with.
         facts.sort(key=lambda f: (f["kind"] != "identity", -f["ts"]))
@@ -212,21 +238,22 @@ class Memory:
                 break
             parts.append(item)
         if not parts:
-            return ""
-        return block + "; ".join(parts) + "."
+            return prefix.strip()
+        return (prefix + block + "; ".join(parts) + ".").strip()
 
     def observe(self, text: str, session: str) -> None:
         """Lightweight fact extraction from user text; never raises."""
         try:
             if not text or not isinstance(text, str):
                 return
+            is_instruction = bool(_INSTRUCTION_TRIGGER.search(text))
             m = _NAME_RE.search(text)
-            if m:
+            if m and not is_instruction:
                 name = _clean_capture(m.group(1), max_words=3)
                 if name:
                     self.remember_fact("identity", "name", name)
             m = _CALL_ME_RE.search(text)
-            if m:
+            if m and not is_instruction:
                 name = _clean_capture(m.group(1), max_words=3)
                 if name:
                     self.remember_fact("identity", "preferred name", name)
@@ -240,6 +267,14 @@ class Memory:
                 note = m.group(1).strip(" .!?")
                 if len(note) > 2:
                     self.remember_fact("note", note.lower()[:48], note[:240])
+            if is_instruction:
+                m = _INSTRUCTION_RE.search(text)
+                if m:
+                    instruction = m.group(1).strip(" .!?")
+                    if len(instruction) > 3:
+                        self.remember_fact(
+                            "instruction", instruction.lower()[:48], instruction[:200]
+                        )
         except Exception:
             log.exception("observe failed on user text")
 
