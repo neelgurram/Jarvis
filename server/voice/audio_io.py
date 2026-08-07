@@ -43,7 +43,9 @@ class Capture:
     def __init__(self, device: str = "") -> None:
         if not AVAILABLE:
             raise RuntimeError(f"sounddevice unavailable: {_import_error}")
-        self.frames: queue.Queue = queue.Queue(maxsize=120)  # ~4 s buffer
+        # ~13 s buffer: must absorb the CPU burst of standby-exit model loads
+        # while the user is mid-question, or their words get dropped.
+        self.frames: queue.Queue = queue.Queue(maxsize=400)
         self._device = _resolve_device(device, "input")
         self._stream: sd.InputStream | None = None
 

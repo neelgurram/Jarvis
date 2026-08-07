@@ -55,6 +55,14 @@ def _piper_command(voice: str, out_path: str) -> list[str]:
 _VOICE_CACHE: dict = {}
 
 
+def unload() -> None:
+    """Standby: drop cached voices; /api/tts lazily reloads on next call."""
+    _VOICE_CACHE.clear()
+    import gc
+
+    gc.collect()
+
+
 def _synthesize_python_api(text: str, voice: str) -> bytes | None:
     """Fast path: cached in-process PiperVoice -> WAV bytes. None if unavailable.
 

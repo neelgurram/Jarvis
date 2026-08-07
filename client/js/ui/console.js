@@ -40,6 +40,7 @@ JBus.on("voice.mode", (d) => {
   const local = voiceMode.stt === "local" || voiceMode.tts === "local";
   sleeping = local && !voiceMode.wake && /sleep/i.test(voiceMode.reason || "");
   voiceChip.textContent = sleeping ? "SLEEPING"
+    : voiceMode.standby && voiceMode.wake ? "STANDBY"
     : voiceMode.wake ? "WAKE ON"
     : local ? "VOICE LOCAL" : "VOICE WEB";
   voiceChip.classList.toggle("ok", voiceMode.wake);

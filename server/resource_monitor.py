@@ -29,7 +29,13 @@ class ResourceMonitor:
             psutil.cpu_percent(interval=None)
         except Exception:  # pragma: no cover - platform dependent
             log.debug("cpu_percent priming failed", exc_info=True)
+        self._interval = 4.0
         bus.subscribe("telemetry.get", self._on_get)
+        bus.subscribe("voice.mode", self._on_voice_mode)
+
+    async def _on_voice_mode(self, topic, data) -> None:
+        """Standby (Idle Core): slow the broadcast loop to a heartbeat."""
+        self._interval = 30.0 if (data or {}).get("standby") else 4.0
 
     # -- lifecycle ---------------------------------------------------------
     def start(self) -> None:
@@ -48,7 +54,7 @@ class ResourceMonitor:
             while True:
                 snap = self.snapshot()
                 await self._bus.publish("telemetry.update", snap)
-                await asyncio.sleep(4.0)
+                await asyncio.sleep(self._interval)
         except asyncio.CancelledError:
             pass
         except Exception:  # a monitor fault must never take JARVIS down

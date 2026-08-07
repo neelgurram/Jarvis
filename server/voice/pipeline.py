@@ -61,6 +61,11 @@ class VoicePipeline:
         self._restarts = 0
         self._state = "off"
         self._sleeping = False
+        # Standby (master plan 4.1 Idle Core): models unloaded, ears warm.
+        self._standby = False
+        self._tts_ok = False
+        self._last_activity = time.monotonic()
+        self._speaker_lock = threading.Lock()
         self.mode = {"stt": "browser", "tts": "browser", "wake": False, "reason": ""}
 
     # ------------------------------------------------------------------ start
@@ -71,11 +76,14 @@ class VoicePipeline:
         s = self._settings
         reasons: list[str] = []
 
-        # Piper output path (independent of mic input — mixed modes are legal).
+        # Piper output path: probe availability WITHOUT loading the model —
+        # standby boots light and the speaker is constructed on first use.
         try:
-            self._speaker = speaker_mod.PiperSpeaker(
-                self._bus, s.voices_dir, s.piper_voice, s.audio_output_device
-            )
+            if not speaker_mod.AVAILABLE:
+                raise RuntimeError("piper not importable")
+            if speaker_mod.find_voice(s.voices_dir, s.piper_voice) is None:
+                raise RuntimeError(f"voice {s.piper_voice} not downloaded")
+            self._tts_ok = True
             self.mode["tts"] = "local"
         except Exception as e:
             reasons.append(f"tts: {e}")
@@ -115,7 +123,6 @@ class VoicePipeline:
         self._bus.subscribe("voice.command", self._on_command)
         self._bus.subscribe("voice.speaking_end", self._on_speaking_end)
         self._bus.subscribe("client.hello", self._on_hello)
-        self._bus.publish_soon("voice.mode", dict(self.mode))
 
         if self.mode["stt"] == "local":
             self._running.set()
@@ -124,36 +131,127 @@ class VoicePipeline:
             )
             self._worker.start()
 
-        if self.mode["stt"] == "local" or self.mode["tts"] == "local":
-            threading.Thread(
-                target=self._preload_stt, name="voice-preload", daemon=True
-            ).start()
-        log.info("voice pipeline: %s", self.mode)
+        standby_enabled = self._settings.standby_after_s > 0
+        if standby_enabled:
+            # Boot straight into standby: ears on, everything else cold.
+            self._standby = True
+            import asyncio
 
-    def _preload_stt(self) -> None:
-        time.sleep(5)
-        if self._gate is not None:
-            ok, reason = self._gate.gate_ok("voice")
-            if not ok:
-                log.info("STT preload deferred (%s) — will lazy-load on first wake", reason)
-                return
+            asyncio.get_running_loop().create_task(self._standby_janitor())
+        elif self.mode["stt"] == "local" or self.mode["tts"] == "local":
+            threading.Thread(
+                target=self._warm_models, name="voice-preload", daemon=True
+            ).start()
+        self._publish_mode()
+        log.info("voice pipeline: %s (standby=%s)", self.mode, self._standby)
+
+    def _publish_mode(self) -> None:
+        self._bus.publish_threadsafe(
+            "voice.mode", dict(self.mode, standby=self._standby)
+        )
+
+    # ----------------------------------------------------- standby management
+    def _touch(self) -> None:
+        self._last_activity = time.monotonic()
+
+    async def _standby_janitor(self) -> None:
+        """Drop back to standby after idle: no clients, no voice activity."""
+        import asyncio
+
+        while self._running.is_set() or self.mode["tts"] == "local":
+            await asyncio.sleep(20)
+            if self._standby:
+                continue
+            idle = time.monotonic() - self._last_activity
+            try:
+                from ..main import hub
+
+                clients = len(hub.clients)
+            except Exception:
+                clients = 0
+            if idle >= self._settings.standby_after_s and clients == 0:
+                self._enter_standby()
+
+    def _enter_standby(self) -> None:
+        if self._standby:
+            return
+        self._standby = True
+        with self._speaker_lock:
+            sp, self._speaker = self._speaker, None
+        if sp:
+            sp.shutdown()
+        from . import stt, tts
+
+        stt.unload()
+        tts.unload()
         try:
+            import psutil
+
+            rss = psutil.Process().memory_info().rss / 1e6
+            log.info("standby: models unloaded, RSS now %.0f MB", rss)
+        except Exception:
+            log.info("standby: models unloaded")
+        self._publish_mode()
+
+    def _exit_standby(self, source: str) -> None:
+        if not self._standby:
+            return
+        self._standby = False
+        self._touch()
+        log.info("standby exit (%s) — warming models", source)
+        self._publish_mode()
+        threading.Thread(
+            target=self._warm_models, name="voice-warm", daemon=True
+        ).start()
+
+    def _warm_models(self) -> None:
+        try:
+            # Whisper FIRST — the user's question needs STT immediately; the
+            # voice is only needed after the LLM answers, seconds later.
             from . import stt
 
             if stt.AVAILABLE and self.mode["stt"] == "local":
                 stt.preload(self._settings.stt_model)
-                log.info("whisper %s preloaded", self._settings.stt_model)
+            self._ensure_speaker()
         except Exception:
-            log.exception("STT preload failed")
+            log.exception("model warm-up failed")
+
+    def _ensure_speaker(self):
+        """Lazily construct the Piper speaker (thread-safe)."""
+        if not self._tts_ok:
+            return None
+        with self._speaker_lock:
+            if self._speaker is None:
+                from . import speaker as speaker_mod
+
+                s = self._settings
+                try:
+                    self._speaker = speaker_mod.PiperSpeaker(
+                        self._bus, s.voices_dir, s.piper_voice, s.audio_output_device
+                    )
+                except Exception:
+                    log.exception("speaker construction failed")
+                    self._tts_ok = False
+            return self._speaker
 
     # -------------------------------------------------------- async bus hooks
+    async def _speak(self, text: str, final: bool) -> None:
+        import asyncio
+
+        if self._standby:
+            self._exit_standby("reply")
+        self._touch()
+        sp = await asyncio.to_thread(self._ensure_speaker)
+        if sp:
+            sp.speak(text, final=final)
+
     async def _on_ack(self, topic, data) -> None:
-        if self._speaker and (data or {}).get("speak"):
-            self._speaker.speak(data.get("text", ""), final=False)
+        if self._tts_ok and (data or {}).get("speak"):
+            await self._speak(data.get("text", ""), final=False)
 
     async def _on_reply(self, topic, data) -> None:
-        if self._speaker and (data or {}).get("speak"):
-            self._speaker.speak(data.get("text", ""), final=True)
+        if self._tts_ok and (data or {}).get("speak"):
+            await self._speak(data.get("text", ""), final=True)
 
     async def _on_interrupt(self, topic, data) -> None:
         if self._speaker:
@@ -176,7 +274,7 @@ class VoicePipeline:
             self._speaker.speak("Going quiet, sir.", final=False)
         self.mode["wake"] = False
         self.mode["reason"] = 'sleeping — say "Hey Jarvis" or tap VOICE to wake'
-        self._bus.publish_threadsafe("voice.mode", dict(self.mode))
+        self._publish_mode()
         self._bus.publish_threadsafe("voice.listening", {"on": False})
         log.info("voice pipeline sleeping (user command)")
 
@@ -189,11 +287,14 @@ class VoicePipeline:
         self.mode["reason"] = ""
         self._wake.reset()
         self._endpointer.reset()
-        self._bus.publish_threadsafe("voice.mode", dict(self.mode))
+        self._touch()
+        self._publish_mode()
         # Woken by the wake word itself: stay quiet and just listen for the
         # command — speaking "Online, sir." would talk over the user.
-        if speak_ack and self._speaker:
-            self._speaker.speak("Online, sir.", final=False)
+        if speak_ack:
+            sp = self._ensure_speaker()
+            if sp:
+                sp.speak("Online, sir.", final=False)
         log.info("voice pipeline awake")
 
     async def _on_speaking_end(self, topic, data) -> None:
@@ -207,7 +308,11 @@ class VoicePipeline:
             )
 
     async def _on_hello(self, topic, data) -> None:
-        self._bus.publish_soon("voice.mode", dict(self.mode))
+        # A display connected — the user is active; leave standby.
+        if self._standby:
+            self._exit_standby("client")
+        self._touch()
+        self._publish_mode()
 
     # -------------------------------------------------------- worker (thread)
     def _run_watchdog(self) -> None:
@@ -258,6 +363,8 @@ class VoicePipeline:
                 if self._wake.triggered(self._wake.process(frame)):
                     log.info("wake word during sleep — waking up")
                     self._exit_sleep(speak_ack=False)
+                    if self._standby:
+                        self._exit_standby("wake")
                     self._endpointer.reset()
                     listening = True
                     t_wake = time.monotonic()
@@ -296,6 +403,10 @@ class VoicePipeline:
                     continue
                 score = self._wake.process(frame)
                 if self._wake.triggered(score):
+                    if self._standby:
+                        # Full activation: warm models while the user speaks —
+                        # by end-of-utterance Whisper is usually ready.
+                        self._exit_standby("wake")
                     listening = True
                     self._endpointer.reset()
                     t_wake = now
@@ -340,6 +451,16 @@ class VoicePipeline:
         cleaned = text.strip()
         if len(cleaned) < 2 or cleaned.lower() in _GARBAGE:
             log.info("dropped garbage transcript: %r", cleaned)
+            # Pause-style usage: "Hey Jarvis" [pause] "question..." — the wake
+            # phrase endpoints alone. Open a grace window so the question that
+            # follows is captured without repeating the wake word.
+            if "jarvis" in cleaned.lower():
+                now = time.monotonic()
+                self._followup_from = now
+                self._followup_until = now + 6.0
+                self._bus.publish_threadsafe(
+                    "voice.listening", {"on": True, "follow_up": True}
+                )
             return
         if _SLEEP_RE.search(cleaned):
             log.info("spoken sleep command: %r", cleaned)
@@ -348,9 +469,11 @@ class VoicePipeline:
         if _END_CONVO_RE.search(cleaned):
             self._followup_until = 0.0
             self._bus.publish_threadsafe("voice.listening", {"on": False})
-            if self._speaker:
-                self._speaker.speak("Very good, sir.", final=False)
+            sp = self._ensure_speaker()
+            if sp:
+                sp.speak("Very good, sir.", final=False)
             return
+        self._touch()
         audio_s = len(pcm) / 16_000
         log.info(
             "voice timings: audio=%.1fs stt=%dms text=%r",
@@ -368,8 +491,9 @@ class VoicePipeline:
     # ------------------------------------------------------------------ misc
     def status(self) -> dict:
         return {
-            "mode": dict(self.mode),
-            "state": "sleeping" if self._sleeping else self._state,
+            "mode": dict(self.mode, standby=self._standby),
+            "state": "sleeping" if self._sleeping
+                     else "standby" if self._standby else self._state,
             "stt_model": self._settings.stt_model,
             "wake_model": self._settings.wake_model,
             "restarts": self._restarts,

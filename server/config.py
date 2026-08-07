@@ -52,6 +52,9 @@ class Settings:
 
     # Local voice pipeline (Phases 1, 2, 23)
     voice_enabled: bool = os.getenv("JARVIS_VOICE", "1") == "1"
+    # Idle Core standby (master plan 4.1): unload STT/TTS models when idle —
+    # only the mic + wake word stay warm. 0 disables.
+    standby_after_s: float = float(os.getenv("JARVIS_STANDBY_S", "300"))
     wake_model: str = os.getenv("JARVIS_WAKE_MODEL", "hey_jarvis_v0.1")
     wake_threshold: float = float(os.getenv("JARVIS_WAKE_THRESHOLD", "0.38"))
     stt_model: str = os.getenv("JARVIS_STT_MODEL", "base")

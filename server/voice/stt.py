@@ -26,6 +26,16 @@ except Exception:  # ImportError or platform/runtime fault — degrade cleanly
 
 _MODEL = None
 _MODEL_SIZE = "base"
+_LOAD_LOCK = None  # created lazily to keep import light
+
+
+def _lock():
+    global _LOAD_LOCK
+    if _LOAD_LOCK is None:
+        import threading
+
+        _LOAD_LOCK = threading.Lock()
+    return _LOAD_LOCK
 _UNAVAILABLE_MSG = (
     "faster-whisper not installed — browser speech recognition is active instead. "
     "Install with: pip install faster-whisper"
@@ -33,26 +43,37 @@ _UNAVAILABLE_MSG = (
 
 
 def _load_model(size: str | None = None):
-    """Lazily construct the int8 WhisperModel the first time it is needed."""
+    """Lazily construct the int8 WhisperModel (thread-safe — the standby
+    warm-up thread and the STT worker can race here)."""
     global _MODEL, _MODEL_SIZE
     if not AVAILABLE:
         raise RuntimeError(_UNAVAILABLE_MSG)
-    if size and size != _MODEL_SIZE:
-        _MODEL, _MODEL_SIZE = None, size
-    if _MODEL is None:
-        from ..config import settings
+    with _lock():
+        if size and size != _MODEL_SIZE:
+            _MODEL, _MODEL_SIZE = None, size
+        if _MODEL is None:
+            from ..config import settings
 
-        _MODEL = WhisperModel(
-            _MODEL_SIZE,
-            compute_type="int8",
-            cpu_threads=settings.stt_cpu_threads,
-        )
-    return _MODEL
+            _MODEL = WhisperModel(
+                _MODEL_SIZE,
+                compute_type="int8",
+                cpu_threads=settings.stt_cpu_threads,
+            )
+        return _MODEL
 
 
 def preload(size: str | None = None) -> None:
     """Warm the model so the first utterance isn't slow (Phase 2 latency)."""
     _load_model(size)
+
+
+def unload() -> None:
+    """Standby: release the model's RAM. Next transcription lazily reloads."""
+    global _MODEL
+    _MODEL = None
+    import gc
+
+    gc.collect()
 
 
 def transcribe_array(pcm_int16, samplerate: int = 16_000) -> tuple[str, float]:
