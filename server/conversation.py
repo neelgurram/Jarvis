@@ -104,26 +104,35 @@ async def on_chat_user(topic: str, data) -> None:
                 memory.add_message("user", text, session)
             return
 
+    # Chemical hologram requests, broad phrasing: "show / generate / make /
+    # create / render / bring up  [a 3d] [atomic/molecular] [hologram/structure]
+    # of  <chemical>".  PubChem resolves any real chemical name (molsim).
     mol_m = re.search(
-        r"\b(?:show|pull up|project|display|bring up)\b(?:\s+me)?\s+"
-        r"(?:the\s+)?(?:molecul\w+\s+structure\s+of\s+|structure\s+of\s+|"
-        r"atom\w*\s+of\s+|molecule\w*\s+of\s+)?(?P<items>.+)", text, re.I)
-    # A named chemical species wins over the GENERIC library placeholders
-    # ("atom" = carbon-12, "molecule" = caffeine). Those are exactly what
-    # collides with "show me the hydrogen and oxygen atoms".
+        r"\b(?:show|pull up|project|display|bring up|generate|make|create|"
+        r"render|build|give me)\b(?:\s+me)?\s+(?P<items>.+)", text, re.I)
+    is_chem_phrasing = re.search(
+        r"\b(hologram|3d|three[- ]d|atomic|molecular|chemical|structure|"
+        r"molecule|compound|composition|element)\b", text, re.I)
     if mol_m and intent.hologram_object in (None, "atom", "molecule"):
-        cand = [_strip_chem_suffix(c) for c in _split_items(mol_m.group("items"))]
-        cand = [c for c in cand if c]
-        low = text.lower()
-        explicit = ("structure" in low or "molecul" in low or "atom" in low
-                    or "element" in low)
+        target = _clean_chem_target(mol_m.group("items"))
+        cand = [_strip_chem_suffix(c) for c in _split_items(target)]
+        cand = [c for c in cand if c and len(c) > 1]
         from .molecule_display import NAME_TO_SPECIES
 
-        if explicit:
-            names = cand  # molsim's full resolver handles names + SMILES
+        # Fictional / material names -> full synthesis simulation (real analog).
+        if cand and any(re.search(r"\b(web fluid|webbing|spider silk|spider web|"
+                                   r"spiderman|spider-man|web shooter)\b", c, re.I)
+                        for c in cand) and _w.simulation:
+            await bus.publish("simulate.request", {"query": text, "session": session})
+            if memory:
+                memory.add_message("user", text, session)
+            return
+
+        if is_chem_phrasing:
+            names = cand  # explicit chemical intent -> molsim + PubChem resolver
         else:
-            # ambiguous "show me X" — only claim it if every word is a known
-            # species, so 3D-model-library requests (rocket, gpu...) fall through.
+            # bare "show me X" — only claim it if every word is a known species,
+            # so 3D-model-library requests (rocket, gpu...) fall through.
             known = [c for c in cand if c.lower() in NAME_TO_SPECIES]
             names = known if known and len(known) == len(cand) else []
         if names:
@@ -446,6 +455,27 @@ async def on_chat_user(topic: str, data) -> None:
 
 async def on_client_hello(topic: str, data) -> None:
     await bus.publish("chat.reply", {"text": persona.greeting(), "speak": True, "tier": "local"})
+
+
+def _clean_chem_target(text: str) -> str:
+    """Strip the descriptive preamble from a chemical hologram request so
+    'a 3d atomic structure of what the caffeine molecule would be' -> 'caffeine'."""
+    import re as _re
+
+    t = text.strip()
+    # Peel leading filler + "... of" phrases repeatedly.
+    t = _re.sub(
+        r"^(?:me\s+|a\s+|an\s+|the\s+|some\s+|of\s+|3d\s+|three[- ]d\s+|"
+        r"holograms?\s+|projections?\s+|models?\s+|atomic\s+|molecular\s+|"
+        r"chemical\s+|structures?\s+|molecules?\s+|compositions?\s+|what\s+)+",
+        "", t, flags=_re.I,
+    )
+    # Drop a trailing "would be / would look like / looks like".
+    t = _re.sub(r"\b(?:would (?:be|look like)|looks? like|is made of)\b.*$", "",
+                t, flags=_re.I)
+    # Remove residual "the/a" before the actual name.
+    t = _re.sub(r"\b(the|a|an)\s+", "", t, flags=_re.I)
+    return t.strip(" .?!")
 
 
 def _strip_chem_suffix(name: str) -> str:

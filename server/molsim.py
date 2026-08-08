@@ -22,6 +22,7 @@ is pure and defensive, and returns plain JSON-safe dicts (floats/ints/str/list).
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 # Reuse the curated name -> SMILES tables from the calculator module so the two
@@ -128,11 +129,83 @@ _VINYL_MONOMERS = {
 }
 
 
+# Persistent name->SMILES cache so a PubChem lookup happens at most once per name.
+_PUBCHEM_CACHE: dict = {}
+_PUBCHEM_CACHE_FILE = None
+
+
+def _load_pubchem_cache() -> None:
+    global _PUBCHEM_CACHE, _PUBCHEM_CACHE_FILE
+    if _PUBCHEM_CACHE_FILE is not None:
+        return
+    try:
+        import json
+        from .config import DATA_DIR
+
+        _PUBCHEM_CACHE_FILE = DATA_DIR / "pubchem_smiles.json"
+        if _PUBCHEM_CACHE_FILE.exists():
+            _PUBCHEM_CACHE = json.loads(_PUBCHEM_CACHE_FILE.read_text("utf-8"))
+    except Exception:
+        _PUBCHEM_CACHE_FILE = None
+
+
+def _pubchem_smiles(name: str) -> str | None:
+    """Resolve an arbitrary chemical NAME to SMILES via PubChem (free, no key).
+
+    This is what lets JARVIS build a hologram of *any* named chemical, not just
+    the built-in list. Cached to disk; a network failure returns None quietly.
+    """
+    _load_pubchem_cache()
+    key = name.lower().strip()
+    if key in _PUBCHEM_CACHE:
+        return _PUBCHEM_CACHE[key] or None
+    smiles = None
+    try:
+        import urllib.parse
+        import urllib.request
+
+        enc = urllib.parse.quote(name)
+        # Try isomeric first (richer), then canonical.
+        for prop in ("IsomericSMILES", "CanonicalSMILES"):
+            url = (f"https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/"
+                   f"{enc}/property/{prop}/TXT")
+            try:
+                with urllib.request.urlopen(url, timeout=8) as resp:
+                    text = resp.read().decode("utf-8", "ignore").strip()
+                if text and "NotFound" not in text and " " not in text.splitlines()[0]:
+                    smiles = text.splitlines()[0].strip()
+                    break
+            except Exception:
+                continue
+    except Exception:
+        smiles = None
+    # Cache the result (including a negative "" so we don't retry a bad name).
+    try:
+        import json
+
+        _PUBCHEM_CACHE[key] = smiles or ""
+        if _PUBCHEM_CACHE_FILE is not None:
+            _PUBCHEM_CACHE_FILE.write_text(json.dumps(_PUBCHEM_CACHE), "utf-8")
+    except Exception:
+        pass
+    return smiles
+
+
+def _looks_like_smiles(s: str) -> bool:
+    """A crude test: real SMILES rarely contain spaces and usually have
+    structural characters; a plain chemical name is words + spaces."""
+    if not s or " " in s.strip():
+        return False
+    return bool(re.search(r"[=#\[\]()0-9]", s)) or (
+        s.isalpha() and any(c in s for c in "CNOSPFBrClHcnos") and len(s) <= 6
+    )
+
+
 def resolve_smiles(query: str) -> tuple[str, str]:
-    """Return (smiles, display_name). Falls back to treating input as raw SMILES.
+    """Return (smiles, display_name).
 
     Resolution order: extra monomer map -> calculator name map -> calculator
-    polymer-repeat map -> raw SMILES.
+    polymer-repeat map -> PubChem name lookup (any real chemical) -> raw SMILES.
     """
     q = str(query or "").strip()
     low = q.lower()
@@ -142,6 +215,12 @@ def resolve_smiles(query: str) -> tuple[str, str]:
         return _CALC_NAMES[low], q
     if low in _CALC_POLYMERS:
         return _CALC_POLYMERS[low], q
+    # Not in any local map: if it reads like a NAME (has spaces or isn't SMILES-y),
+    # ask PubChem. This is the key to "a hologram of any chemical".
+    if not _looks_like_smiles(q):
+        smi = _pubchem_smiles(q)
+        if smi:
+            return smi, q
     return q, q  # assume raw SMILES
 
 
