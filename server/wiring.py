@@ -26,6 +26,7 @@ computer_control = None
 desktop_control = None
 research = None
 simulation = None
+scenario = None
 code_lab = None
 rnd_mode = None
 
@@ -33,7 +34,7 @@ rnd_mode = None
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
-        desktop_control, research, simulation, code_lab, rnd_mode
+        desktop_control, research, simulation, scenario, code_lab, rnd_mode
 
     import asyncio
 
@@ -94,6 +95,13 @@ async def startup(bus) -> None:
         research = Research(memory, router, bus)
     except Exception:
         log.exception("research engine failed to start")
+
+    try:
+        from .scenario import ScenarioEngine
+
+        scenario = ScenarioEngine(memory, router, bus)
+    except Exception:
+        log.exception("scenario engine failed to start")
 
     try:
         from .simulation import Simulation

@@ -320,6 +320,13 @@ class Simulation:
         if candidates:
             performance["candidates"] = candidates
 
+        # 5c. SWING SCENARIO — for a load-bearing target, act out a REAL swing
+        # test on the stage (peak pendulum tension vs breaking force). This makes
+        # "make a web that holds me swinging" show the hologram actually swing.
+        scenario = await self._swing_scenario(spec, performance)
+        if scenario:
+            performance["scenario"] = scenario
+
         # 6. SYNTHESIS ROUTE (grounded real-world how-to; hazard-screened)
         route = await self._route(query, spec)
 
@@ -820,6 +827,63 @@ class Simulation:
                 "Screening candidates, sir. None form a practical strand at this "
                 "load — the requirement is extreme.")
         return cands
+
+    # ------------------------------------------------------ swing scenario
+    async def _swing_scenario(self, spec: dict, performance: dict) -> dict | None:
+        """If the target is load-bearing, run a REAL swing test via the scenario
+        engine so a hologram swing plays automatically. Imported defensively — a
+        missing/faulty scenario engine degrades to nothing, never crashes the run.
+        """
+        if not performance.get("tested"):
+            return None
+        material_key = performance.get("material_key") or (
+            spec.get("performance") or {}).get("material_key") or "spider_dragline"
+        mass_kg = float(performance.get("mass_kg") or 80.0)
+        try:
+            engine = self._scenario_engine()
+            if engine is None:
+                return None
+            # A hard-ish swing (75 deg from vertical) with an auto-sized strand,
+            # so the numbers are honest for a person actually swinging on it.
+            scenario = await engine.run_swing(
+                material_key=material_key,
+                mass_kg=mass_kg,
+                angle_deg=75.0,
+                strand_mm=None,
+                length_m=3.0,
+                kind="swing",
+            )
+            if isinstance(scenario, dict) and not scenario.get("error"):
+                return {
+                    "material": scenario.get("material"),
+                    "material_name": scenario.get("material_name"),
+                    "mass_kg": scenario.get("mass_kg"),
+                    "strand_mm": scenario.get("strand_mm"),
+                    "angle_deg": scenario.get("angle_deg"),
+                    "peak_tension_N": scenario.get("peak_tension_N"),
+                    "break_force_N": scenario.get("break_force_N"),
+                    "holds": scenario.get("holds"),
+                    "safety_factor": scenario.get("safety_factor"),
+                }
+        except Exception:
+            log.exception("simulation: swing scenario failed")
+        return None
+
+    def _scenario_engine(self):
+        """Get a ScenarioEngine to drive the swing test. Prefer the one already
+        wired on the bus; otherwise construct a lightweight bus-only instance."""
+        try:
+            from . import wiring
+            if getattr(wiring, "scenario", None) is not None:
+                return wiring.scenario
+        except Exception:
+            pass
+        try:
+            from .scenario import ScenarioEngine
+            return ScenarioEngine(self.memory, self.router, self.bus)
+        except Exception:
+            log.exception("simulation: could not construct a scenario engine")
+            return None
 
     # ------------------------------------------------------------------ route
     async def _route(self, query: str, spec: dict) -> dict:

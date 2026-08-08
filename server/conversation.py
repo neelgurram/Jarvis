@@ -173,6 +173,21 @@ async def on_chat_user(topic: str, data) -> None:
 
     await bus.publish("chat.thinking", {"path": intent.path})
 
+    # Scenario simulation — a WATCHABLE physics test: a figure swinging on the
+    # strand (holds or snaps), a drop test, a pull test. Real physics, visible
+    # pass/fail. Fires before the generic R&D route.
+    if _w.scenario and re.search(
+        r"\bswing test\b|\bdrop test\b|\bpull test\b|\btest .{0,24}swing|"
+        r"\bswing(?:ing)? (?:on|from) (?:it|the|a|this)|\bsomeone swinging\b|"
+        r"\bcan (?:i|we|you|someone) swing\b|\brun a scenario\b|"
+        r"\b(?:simulate|show|animate) .{0,24}swing\b|\bswinging on\b",
+        text, re.I,
+    ):
+        await bus.publish("scenario.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return
+
     # R&D MODE — the autonomous research/engineering workspace. Any R&D-shaped
     # request (build a compound, test a material, simulate making something,
     # write code, calculate, verify) routes here WITHOUT a magic phrase; R&D

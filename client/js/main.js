@@ -67,6 +67,7 @@ const FEATURES = [
   "./core/speech-in.js",       // Stage 3: browser SR fallback
   "./stage/hologram/viewer.js",// Stage 4
   "./stage/hologram/molecule.js", // Stage 4b: live molsim.show ball-and-stick renderer
+  "./stage/sim/scenario.js",   // Stage 4c: watchable physics sim — figure swings, strand holds/snaps
   "./gestures/camera.js",      // Stage 5
   "./ui/panels/whiteboard/board.js", // Stage 6
   "./ui/panels/tutor.js",      // Stage 7
