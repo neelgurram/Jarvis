@@ -44,6 +44,9 @@ class Settings:
     xai_model: str = os.getenv("XAI_MODEL", "grok-3-mini")
     perplexity_api_key: str = os.getenv("PERPLEXITY_API_KEY", "")
     gen3d_api_key: str = os.getenv("GEN3D_API_KEY", "")
+    # Vision — Gemini free tier lets JARVIS actually read the screen.
+    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
+    gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
 
     # Budget governor — HARD caps, exactly per master plan Phase 5.
     grok_monthly_cap_usd: float = 5.00

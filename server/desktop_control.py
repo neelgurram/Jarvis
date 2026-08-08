@@ -404,9 +404,11 @@ def _gemini_vision(key: str, image_b64: str, prompt: str) -> str:
     import json  # noqa: PLC0415 - lazy
     import urllib.request  # noqa: PLC0415 - lazy
 
+    from .config import settings  # noqa: PLC0415 - lazy
+
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        "gemini-1.5-flash:generateContent?key=" + key
+        f"{settings.gemini_model}:generateContent?key=" + key
     )
     payload = {
         "contents": [

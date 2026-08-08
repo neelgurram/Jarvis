@@ -193,6 +193,34 @@ async def on_chat_user(topic: str, data) -> None:
                 )
                 return
 
+    # Vision: "what's on my screen / read my screen / what am I looking at"
+    # → JARVIS actually SEES the screen via Gemini and answers aloud.
+    if re.search(
+        r"\b(what('?s| is| am i)|read|describe|analy[sz]e|look at and tell)\b"
+        r".{0,24}\b(screen|monitor|display|looking at|on here|this)\b",
+        text, re.I,
+    ) or re.search(r"\bwhat am i (looking at|seeing|doing)\b", text, re.I):
+        from . import wiring
+
+        if wiring.desktop_control:
+            await bus.publish("chat.ack", {"text": persona.acknowledgment(), "speak": True})
+            from .tools import dispatch
+
+            outer = await dispatch("describe_screen", {"prompt":
+                "Answer this user request about their screen, concisely and "
+                f"conversationally as a voice assistant: {text}"})
+            inner = outer.get("result") if isinstance(outer.get("result"), dict) else {}
+            if inner.get("ok"):
+                reply = inner.get("description") or "I can see your screen, sir."
+            else:
+                reply = (inner.get("error") or outer.get("error")
+                         or "I can't read the screen just now, sir.")
+            if memory:
+                memory.add_message("user", text, session)
+                memory.add_message("assistant", reply, session)
+            await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "vision"})
+            return
+
     # Desktop control (Phase 6+): "open google", "look at my screen",
     # "type ..." — screen/browser/keyboard verbs. Risky ones confirm.
     try:
