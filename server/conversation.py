@@ -173,6 +173,40 @@ async def on_chat_user(topic: str, data) -> None:
 
     await bus.publish("chat.thinking", {"path": intent.path})
 
+    # Iterative design loop — "make it thinner and re-test", "try Kevlar
+    # instead", "what if I weigh 100 kg", "double the length" — adjust the last
+    # tested design and re-run. Fires before design/scenario so an ADJUSTMENT to
+    # an existing test isn't misread as a brand-new design.
+    if _w.design_loop and re.search(
+        r"\b(make it (?:thinner|thicker|stronger|weaker|longer|shorter|lighter|"
+        r"heavier|bigger|smaller)|(?:thinner|thicker|stronger|weaker) and "
+        r"(?:re-?test|test|try)|re-?test it|try (?:it )?(?:again|with|using)|"
+        r"what if i (?:weigh|am|'m|was)|use .{0,20}instead|switch to|"
+        r"double the|half the|twice the|triple the|increase the|decrease the|"
+        r"swing (?:harder|higher|gentler)|adjust)\b",
+        text, re.I,
+    ):
+        await bus.publish("design.adjust", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return
+
+    # 3D model design — "design a web shooter", "model a phone stand", "design
+    # me a X that does Y" — a functional, part-labeled 3D model + STL to print.
+    if _w.design and re.search(
+        r"\b(design|model|cad)\b.{0,30}\b(a|an|me a|me an|the)\b|"
+        r"\b(design|build|make|create)\b[^.?!]{0,40}\b(shooter|device|gadget|"
+        r"holder|stand|mount|bracket|tool|gear|mechanism|enclosure|case|"
+        r"container|contraption|gizmo|widget|part|component|adapter|clip|"
+        r"handle|nozzle|reservoir|launcher|dispenser)\b|"
+        r"\b(3d model|3-d model|cad model)\b",
+        text, re.I,
+    ):
+        await bus.publish("design.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return
+
     # Scenario simulation — a WATCHABLE physics test: a figure swinging on the
     # strand (holds or snaps), a drop test, a pull test. Real physics, visible
     # pass/fail. Fires before the generic R&D route.

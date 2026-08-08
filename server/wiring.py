@@ -27,14 +27,17 @@ desktop_control = None
 research = None
 simulation = None
 scenario = None
+design_loop = None
 code_lab = None
 rnd_mode = None
+design = None
 
 
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
-        desktop_control, research, simulation, scenario, code_lab, rnd_mode
+        desktop_control, research, simulation, scenario, design_loop, code_lab, \
+        rnd_mode, design
 
     import asyncio
 
@@ -111,6 +114,16 @@ async def startup(bus) -> None:
         log.exception("simulation engine failed to start")
 
     try:
+        # DESIGN LOOP — carries the last tested design forward, applies a
+        # natural-language change, and re-runs the test. Built AFTER scenario +
+        # simulation so its re-run can reuse the already-wired ScenarioEngine.
+        from .design_loop import DesignLoop
+
+        design_loop = DesignLoop(memory, bus)
+    except Exception:
+        log.exception("design loop failed to start")
+
+    try:
         from .code_lab import CodeLab
 
         code_lab = CodeLab(memory, router, bus)
@@ -123,6 +136,16 @@ async def startup(bus) -> None:
         MoleculeDisplay(memory, router, bus)
     except Exception:
         log.exception("molecule display failed to start")
+
+    try:
+        # DESIGN ENGINE — designs a functional, part-by-part 3D model of anything
+        # the user describes, runs real first-order physics on it, and exports a
+        # printable STL. Subscribes to design.request.
+        from .design import DesignEngine
+
+        design = DesignEngine(memory, router, bus)
+    except Exception:
+        log.exception("design engine failed to start")
 
     try:
         # R&D MODE — smart router over the engines above (research, simulation,
