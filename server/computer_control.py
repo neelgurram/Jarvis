@@ -473,6 +473,59 @@ async def _open_url(args: dict) -> dict:
         return {"ok": False, "error": str(exc)}
 
 
+async def _browser_open(args: dict) -> dict:
+    """Open an http/https URL in the browser (alias of open_url, browser-scoped).
+
+    Safe: opening a page cannot submit a form or make a purchase. Deeper in-page
+    automation (clicking results, filling forms) is the documented next tier —
+    see browser_automate below and docs/PC_CONTROL.md.
+    """
+    url = (args or {}).get("url")
+    if not isinstance(url, str) or not url.strip():
+        return {"ok": False, "error": "url required"}
+    url = url.strip()
+    try:
+        scheme = urllib.parse.urlsplit(url).scheme.lower()
+    except ValueError:
+        return {"ok": False, "error": "invalid url"}
+    if scheme not in ("http", "https"):
+        return {"ok": False, "error": "only http and https URLs are allowed"}
+    try:
+        via = _open_in_browser(url)
+        return {"ok": True, "url": url, "via": via}
+    except Exception as exc:
+        log.exception("browser_open failed")
+        return {"ok": False, "error": str(exc)}
+
+
+async def _browser_search_google(args: dict) -> dict:
+    """Open a Google search results page for a query."""
+    query = (args or {}).get("query")
+    if not isinstance(query, str) or not query.strip():
+        return {"ok": False, "error": "query required"}
+    query = query.strip()
+    url = "https://www.google.com/search?q=" + urllib.parse.quote_plus(query)
+    try:
+        via = _open_in_browser(url)
+        return {"ok": True, "query": query, "url": url, "via": via}
+    except Exception as exc:
+        log.exception("browser_search_google failed")
+        return {"ok": False, "error": str(exc)}
+
+
+async def _browser_automate(args: dict) -> dict:
+    """Stub: deeper in-page automation (click results, fill forms) needs Playwright.
+
+    Kept as a registered tool so the capability is discoverable to the LLM and
+    the docs. Installing Playwright is the documented next tier — see
+    docs/PC_CONTROL.md.
+    """
+    return {
+        "ok": False,
+        "error": "Playwright browser automation not yet installed — see docs",
+    }
+
+
 async def _list_capabilities(args: dict) -> dict:
     return {
         "ok": True,
@@ -484,7 +537,13 @@ async def _list_capabilities(args: dict) -> dict:
             "rename_file": "safe — within whitelisted folders, refuses to overwrite",
             "delete_file": "requires confirmation — recycle bin when possible",
         },
-        "browser": ["web_search", "open_url (http/https only)"],
+        "browser": [
+            "web_search (Bing)",
+            "open_url (http/https only)",
+            "browser_open (http/https only)",
+            "browser_search_google",
+            "browser_automate (stub — needs Playwright)",
+        ],
         "confirmed_actions": ["close_app", "delete_file"],
     }
 
@@ -591,6 +650,106 @@ def parse_command(text: str) -> tuple[str, dict, str] | None:
         return None
     except Exception:  # pragma: no cover - parser must never raise
         log.exception("parse_command failed")
+        return None
+
+
+# -------------------------------------------------- desktop-command parser
+# Phase 6 (PC control) parse hook. Handles browser + screen + typing phrases the
+# orchestrator will route from conversation.py later. EXPORTED, never edits
+# conversation.py. Pure and never raises — None means "not a desktop command".
+_GOOGLE_SEARCH_RE = re.compile(
+    r"^(?:please\s+)?(?:search\s+google\s+for|google)\s+(.+)$", re.IGNORECASE
+)
+_OPEN_GOOGLE_RE = re.compile(
+    r"^(?:please\s+)?open\s+google(?:\.com)?\s*$", re.IGNORECASE
+)
+_OPEN_SITE_RE = re.compile(
+    r"^(?:please\s+)?(?:open|go\s+to|navigate\s+to)\s+(.+)$", re.IGNORECASE
+)
+_SCREENSHOT_RE = re.compile(
+    r"^(?:please\s+)?(?:take\s+a\s+screenshot|screenshot|what(?:'s|\s+is)\s+on\s+my\s+screen|"
+    r"look\s+at\s+(?:my|the)\s+screen|see\s+(?:my|the)\s+screen|show\s+me\s+(?:my|the)\s+screen)"
+    r"\s*[.?!]*$",
+    re.IGNORECASE,
+)
+_TYPE_RE = re.compile(
+    r"^(?:please\s+)?type\s+(?:out\s+)?(.+)$", re.IGNORECASE
+)
+# A bare domain like "youtube.com" or a full URL.
+_URLISH_RE = re.compile(
+    r"^(?:https?://)?(?:[\w-]+\.)+[a-z]{2,}(?:[/?#]\S*)?$", re.IGNORECASE
+)
+
+
+def parse_desktop(text: str) -> tuple[str, dict, str] | None:
+    """Map a spoken phrase to a desktop/browser (tool, args, reply), or None.
+
+    Exported for the orchestrator to call from conversation.py. Pure, never
+    raises. Recognizes: "open google", "search google for X" / "google X",
+    "open <site>", "take a screenshot" / "look at my screen", "type X".
+    """
+    try:
+        if not isinstance(text, str):
+            return None
+        cleaned = text.strip()
+        if not cleaned:
+            return None
+        stripped = cleaned.strip(".!?").strip()
+
+        # take a screenshot / what's on my screen -> see_screen
+        if _SCREENSHOT_RE.match(cleaned):
+            return ("see_screen", {}, "Taking a look at your screen, sir.")
+
+        # search google for X / google X -> browser_search_google
+        m = _GOOGLE_SEARCH_RE.match(stripped)
+        if m:
+            query = m.group(1).strip(" .!?")
+            if query:
+                return (
+                    "browser_search_google",
+                    {"query": query},
+                    f"Searching Google for {query}, sir.",
+                )
+            return None
+
+        # open google -> browser_open google.com
+        if _OPEN_GOOGLE_RE.match(stripped):
+            return (
+                "browser_open",
+                {"url": "https://www.google.com"},
+                "Opening Google, sir.",
+            )
+
+        # type X -> type_text (risk system — confirmation fires)
+        m = _TYPE_RE.match(stripped)
+        if m:
+            payload = m.group(1).strip().strip('"').strip("'")
+            if payload:
+                return (
+                    "type_text",
+                    {"text": payload},
+                    "That requires confirmation, sir.",
+                )
+            return None
+
+        # open <site> -> browser_open, ONLY when it clearly looks like a URL.
+        m = _OPEN_SITE_RE.match(stripped)
+        if m:
+            target = m.group(1).strip().strip('"').strip("'")
+            if _has_excluded_word(target):
+                return None
+            # An app/folder phrase is handled by parse_command, not here.
+            if _match_app(target) or _match_folder(target):
+                return None
+            if _URLISH_RE.match(target):
+                url = target if target.lower().startswith(("http://", "https://")) \
+                    else "https://" + target
+                return ("browser_open", {"url": url}, f"Opening {target}, sir.")
+            return None
+
+        return None
+    except Exception:  # pragma: no cover - parser must never raise
+        log.exception("parse_desktop failed")
         return None
 
 
@@ -706,6 +865,40 @@ class ComputerControl:
                 "required": ["url"],
             },
             _open_url,
+        )
+        register(
+            "browser_open",
+            "Open an http or https URL in the browser (browser-scoped alias of "
+            "open_url). Safe — cannot submit forms or purchase.",
+            {
+                "type": "object",
+                "properties": {"url": {"type": "string"}},
+                "required": ["url"],
+            },
+            _browser_open,
+        )
+        register(
+            "browser_search_google",
+            "Open a Google search results page for a query.",
+            {
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+            _browser_search_google,
+        )
+        register(
+            "browser_automate",
+            "Deeper in-page browser automation (click results, fill forms). "
+            "Stub — needs Playwright; returns an error until installed.",
+            {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string"},
+                    "steps": {"type": "array", "items": {"type": "object"}},
+                },
+            },
+            _browser_automate,
         )
         register(
             "list_capabilities",

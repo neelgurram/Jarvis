@@ -9,7 +9,8 @@
 // must never take the stage down.
 import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
-import { part, holoSurface, schematicFrame, textSprite } from "./holo-material.js";
+import { part, holoSurface, holoRim, schematicFrame, textSprite } from "./holo-material.js";
+import { planExplode, fitDistScale } from "./explode-plan.js";
 import { registerModel, MODELS, MODEL_IDS } from "./registry.js";
 
 const BASE = "/assets/models/custom/";
@@ -18,6 +19,26 @@ const PALETTE = [0x4de8ff, 0x7cebff, 0x1fa8c9]; // cycled per part for depth
 const MAX_SELECTABLE_PARTS = 40;   // biggest N meshes become selectable parts
 const TINY_VOLUME_FRACTION = 0.01; // below 1% of model volume -> decorative
 const EDGE_TRI_LIMIT = 20000;      // skip EdgesGeometry on very dense meshes
+
+/* ---------- render modes (Phase 27) ----------
+   "solid": keep each mesh's ORIGINAL PBR material (cloned, slightly
+   translucent, cyan fresnel rim shell on top) — a real object projected in
+   light. "holo": the classic cyan schematic shader. GLB models with textures
+   default to solid; procedural models never register here (holo-only). */
+const RENDER_MODE = new Map(); // id -> "solid" | "holo"
+const MODE_CAPS = new Map();   // id -> true once the source proved lit-capable
+
+export function renderModeCapable(id) { return !!MODE_CAPS.get(id); }
+export function getRenderMode(id) { return RENDER_MODE.get(id) || "holo"; }
+
+/** Set a GLB model's render mode. Returns false for unknown/holo-only ids
+ *  (procedural + image models) so the viewer can toast instead of rebuild. */
+export function setRenderMode(id, mode) {
+  if (mode !== "solid" && mode !== "holo") return false;
+  if (!MODE_CAPS.get(id)) return false;
+  RENDER_MODE.set(id, mode);
+  return true;
+}
 
 /* ---------- discovery (called from registry.loadAllModels) ---------- */
 
@@ -152,9 +173,11 @@ function makeBuild(entry, displayName) {
 /**
  * Rebuild a GLB scene as a hologram inside `g`:
  * - normalize: fit into a 2.6-unit sphere, feet at y=-1.2, centered on the axis
- * - big meshes -> selectable part() meshes with the shared holo shader
- * - tiny meshes -> decorative children sharing their nearest part's material
- * - radial explode direction hints + schematic frame + name tag
+ * - big meshes -> selectable parts: holo shader ("holo" mode) or the mesh's
+ *   ORIGINAL PBR material + cyan fresnel rim shell ("solid" mode)
+ * - tiny meshes -> decorative children riding their nearest part
+ * - planned explode vectors (explode-plan.js) with the 1.9x fit guarantee
+ * - schematic frame + name tag
  */
 function hologramize(g, source, entry, displayName) {
   source.updateMatrixWorld(true);
@@ -205,31 +228,66 @@ function hologramize(g, source, entry, displayName) {
   if (!majors.length) majors = ranked.slice(0, MAX_SELECTABLE_PARTS);
   const majorSet = new Set(majors.map((r) => r.mesh));
 
+  // ---- render mode: capability + default from the source materials ----
+  const caps = materialCaps(meshes);
+  MODE_CAPS.set(entry.id, caps.capable);
+  if (!RENDER_MODE.has(entry.id)) {
+    RENDER_MODE.set(entry.id, caps.capable && caps.textured ? "solid" : "holo");
+  }
+  const mode = caps.capable ? RENDER_MODE.get(entry.id) : "holo";
+  g.userData.renderMode = mode;
+
   // Explode radiates from the normalized assembly center.
   const asmCenter = new THREE.Vector3(0, (center.y - anchor.y) * s + yOff, 0);
 
   const usedIds = new Set();
   const built = []; // { partMesh, worldCenter } for attaching tiny meshes
 
-  majors.forEach((r, i) => {
+  // ---- first pass: placements + ids so the explode planner sees all parts ----
+  const majorInfo = majors.map((r, i) => {
     const c = r.center;
-    const pos = [
-      (c.x - anchor.x) * s,
-      (c.y - anchor.y) * s + yOff,
-      (c.z - anchor.z) * s,
-    ];
-    const geo = bakeGeometry(r.mesh, c, s);
-    const dir = new THREE.Vector3(...pos).sub(asmCenter);
-    const partMesh = holoPart(geo, {
+    const szN = r.box.getSize(new THREE.Vector3()).multiplyScalar(s);
+    return {
+      r,
       id: uniqueId(r.mesh.name || `part${i + 1}`, usedIds),
       name: humanize(r.mesh.name, i),
+      pos: [
+        (c.x - anchor.x) * s,
+        (c.y - anchor.y) * s + yOff,
+        (c.z - anchor.z) * s,
+      ],
+      size: [szN.x, szN.y, szN.z],
+      volume: r.volume,
+    };
+  });
+  const planIn = majorInfo.map((m) => ({
+    id: m.id, pos: m.pos, size: m.size, volume: m.volume,
+  }));
+  const plan = planExplode(planIn);
+  const fit = fitDistScale(planIn, plan); // exploded sphere <= 1.9x assembled
+  g.userData.explodeRadii = { r0: fit.r0, r1: fit.r1 };
+
+  majorInfo.forEach((info, i) => {
+    const geo = bakeGeometry(info.r.mesh, info.r.center, s);
+    const dir = new THREE.Vector3(...info.pos).sub(asmCenter);
+    const opts = {
+      id: info.id,
+      name: info.name,
       blurb: `Component of ${displayName}.`,
       color: PALETTE[i % PALETTE.length],
-      pos,
+      pos: info.pos,
       dir: dir.lengthSq() > 1e-6 ? dir.normalize().toArray() : null,
-    });
+    };
+    const partMesh =
+      mode === "solid" ? solidPart(geo, info.r.mesh, opts) : holoPart(geo, opts);
+    partMesh.userData.part.explode = {
+      dir: plan[i].dir,
+      dist: plan[i].dist * fit.f,
+      stage: plan[i].stage,
+      leader: plan[i].leader,
+    };
     g.add(partMesh);
-    built.push({ partMesh, worldCenter: c });
+    built.push({ partMesh, worldCenter: info.r.center });
   });
 
   // ---- tiny meshes ride along as decoration on their nearest part ----
@@ -240,10 +298,14 @@ function hologramize(g, source, entry, displayName) {
       const d = b.worldCenter.distanceToSquared(r.center);
       if (d < best) { best = d; host = b; }
     }
-    // Bake relative to the host's center: the child sits at the host's origin
-    // and inherits its material, so it explodes and boosts with its part.
+    // Bake relative to the host's center: the child sits at the host's origin,
+    // so it explodes and boosts with its part. Holo mode shares the host's
+    // material; solid mode keeps the tiny mesh's own (cloned) PBR materials.
     const geo = bakeGeometry(r.mesh, host.worldCenter, s);
-    host.partMesh.add(new THREE.Mesh(geo, host.partMesh.material));
+    const mat = mode === "solid"
+      ? cloneSolidMaterials(r.mesh.material)
+      : host.partMesh.material;
+    host.partMesh.add(new THREE.Mesh(geo, mat));
   }
 
   // ---- schematic layer sized from the normalized bbox ----
@@ -252,9 +314,70 @@ function hologramize(g, source, entry, displayName) {
   const tagName = textSprite(displayName.toUpperCase(), 0.26);
   tagName.position.set(0, yOff + sizeN.y + 0.3, 0);
   g.add(tagName);
-  const tagInfo = textSprite(`${built.length} PARTS · CUSTOM ASSET`, 0.15);
+  const tagInfo = textSprite(
+    `${built.length} PARTS · ${mode === "solid" ? "SOLID LIGHT" : "CUSTOM ASSET"}`,
+    0.15
+  );
   tagInfo.position.set(frameR * 0.7, yOff + 0.15, 0);
   g.add(tagInfo);
+}
+
+/* ---------- solid render mode (Phase 27) ---------- */
+
+const SOLID_OPACITY = 0.92; // slight translucency = holographic presence
+
+function materialCaps(meshes) {
+  let capable = false, textured = false;
+  for (const mesh of meshes) {
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      if (!m) continue;
+      if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial ||
+          m.isMeshPhongMaterial || m.isMeshLambertMaterial) capable = true;
+      if (m.map || m.normalMap || m.roughnessMap || m.metalnessMap ||
+          m.emissiveMap || m.aoMap) textured = true;
+    }
+  }
+  return { capable, textured };
+}
+
+function cloneSolidMaterial(src) {
+  if (!src || typeof src.clone !== "function") {
+    return new THREE.MeshStandardMaterial({
+      color: 0x8fa8b8, roughness: 0.55, metalness: 0.35,
+      transparent: true, opacity: SOLID_OPACITY,
+    });
+  }
+  const m = src.clone();
+  m.transparent = true;
+  m.opacity = SOLID_OPACITY;
+  m.depthWrite = true; // mostly-opaque look: without depth, parts x-ray
+  if ("envMapIntensity" in m) m.envMapIntensity = 1.0;
+  return m;
+}
+
+function cloneSolidMaterials(mat) {
+  return Array.isArray(mat) ? mat.map(cloneSolidMaterial) : cloneSolidMaterial(mat);
+}
+
+/** A selectable part that keeps its ORIGINAL (cloned) PBR materials, wearing
+ *  a cyan fresnel rim shell so it still reads as a light projection. Same
+ *  userData contract as holoPart — picking/explode/focus all Just Work. */
+function solidPart(geo, srcMesh, opts) {
+  const mesh = new THREE.Mesh(geo, cloneSolidMaterials(srcMesh.material));
+  mesh.position.set(...opts.pos);
+  mesh.userData.part = {
+    id: opts.id,
+    name: opts.name,
+    blurb: opts.blurb,
+    dir: opts.dir || null,
+  };
+  const rim = new THREE.Mesh(geo, holoRim());
+  rim.scale.setScalar(1.012); // pop the shell just off the surface
+  rim.renderOrder = 2;        // draw after the base so the additive rim shows
+  rim.userData.holoRim = true;
+  mesh.add(rim);
+  return mesh;
 }
 
 /** Clone a mesh's geometry with its full world transform baked in, re-origined

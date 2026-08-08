@@ -73,6 +73,7 @@ const FEATURES = [
   "./ui/panels/lab.js",
   "./ui/panels/budget.js",
   "./ui/panels/style.js",
+  "./ui/panels/screen.js",    // PC control: what JARVIS sees on the monitor
   "./ui/hud.js",
   "./ui/gesture-key.js",
   "./ui/dropzone.js",         // Phase 25: drop/paste an image -> hologram

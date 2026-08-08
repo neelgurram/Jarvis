@@ -115,6 +115,18 @@ function durFor(op) {
     return Math.min(1500, Math.max(DURATION, 260 + n * 26));
   }
   if (op.op === "stroke") return Math.min(1200, DURATION + op.points.length * 6);
+  if (op.op === "section") {
+    const n = String(op.text || "").length;
+    return Math.min(1100, Math.max(520, 320 + n * 22));
+  }
+  if (op.op === "bullet") {
+    const n = String(op.text || "").length;
+    return Math.min(1500, Math.max(560, 340 + n * 20));
+  }
+  if (op.op === "concept") {
+    const n = String(op.term || "").length + String(op.def || "").length;
+    return Math.min(1900, Math.max(700, 420 + n * 16));
+  }
   return DURATION;
 }
 
@@ -214,6 +226,38 @@ function renderOp(ctx, op, prog, nodes, highlights, W, H, now) {
         op.color,
         op.width
       );
+      break;
+    case "section":
+      Ink.section(ctx, {
+        x: Ops.vx(op.x, W),
+        y: Ops.vy(op.y, H),
+        w: (op.w != null ? op.w : 0) / 100 * Math.max(1, W - Ops.PAD * 2),
+        text: op.text,
+        prog,
+        time: now,
+      });
+      break;
+    case "bullet":
+      Ink.bullet(ctx, {
+        x: Ops.vx(op.x, W),
+        y: Ops.vy(op.y, H),
+        w: (op.w / 100) * Math.max(1, W - Ops.PAD * 2),
+        text: op.text,
+        check: op.check,
+        prog,
+        time: now,
+      });
+      break;
+    case "concept":
+      Ink.concept(ctx, {
+        x: Ops.vx(op.x, W),
+        y: Ops.vy(op.y, H),
+        w: (op.w / 100) * Math.max(1, W - Ops.PAD * 2),
+        term: op.term,
+        def: op.def,
+        prog,
+        time: now,
+      });
       break;
     default:
       break; // "clear" and unknowns render nothing

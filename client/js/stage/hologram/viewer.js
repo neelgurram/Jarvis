@@ -7,10 +7,11 @@
 import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
 import { Spring, SpringVec3 } from "../../core/spring.js";
-import { scene, camera, onFrame, raycast, lookTarget } from "../stage.js";
+import { scene, camera, renderer, onFrame, raycast, lookTarget } from "../stage.js";
 import { holoTime, setBoost } from "./holo-material.js";
 import { Exploder } from "./explode.js";
 import { FocusRig } from "./focus-rig.js";
+import { setRenderMode } from "./gltf-models.js";
 import { MODELS, loadAllModels, MODEL_IDS } from "./registry.js";
 import * as labels from "./labels.js";
 
@@ -61,6 +62,67 @@ const mount = new THREE.Group();
 mount.position.copy(MOUNT_HOME);
 root.add(mount);
 
+/* ---------- solid-mode light rig (Phase 27: realistic GLB render) ----------
+   Every holo material is unlit; real PBR materials need photons. Key + fill
+   + cyan rim aimed at the pedestal focal point, visible ONLY while a
+   solid-mode model is projected — the schematic look stays untouched. */
+const lightRig = new THREE.Group();
+lightRig.visible = false;
+{
+  const key = new THREE.DirectionalLight(0xffffff, 2.6);
+  key.position.set(2.2, 3.6, 2.8);
+  const fill = new THREE.DirectionalLight(0xbfe4ff, 1.1);
+  fill.position.set(-2.6, 1.6, 1.2);
+  const back = new THREE.DirectionalLight(0x4de8ff, 2.2);
+  back.position.set(-1.2, 2.8, -2.8);
+  for (const l of [key, fill, back]) {
+    l.target.position.copy(MOUNT_HOME);
+    lightRig.add(l, l.target);
+  }
+  lightRig.add(new THREE.AmbientLight(0x8fb8cc, 0.55));
+}
+root.add(lightRig);
+
+// Tiny PMREM "studio" environment so metallic PBR (the Mark 85) reflects
+// something instead of rendering black. Built lazily, once, only if a solid
+// model ever shows; scene.environment only affects lit materials, and the
+// stage has none outside solid mode.
+let studioEnv = null;
+function ensureStudioEnv() {
+  if (studioEnv !== null) return studioEnv;
+  try {
+    const pm = new THREE.PMREMGenerator(renderer);
+    const env = new THREE.Scene();
+    const card = (hex, intensity, w, h, x, y, z) => {
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(w, h),
+        new THREE.MeshBasicMaterial({
+          color: new THREE.Color(hex).multiplyScalar(intensity),
+          side: THREE.DoubleSide,
+        })
+      );
+      mesh.position.set(x, y, z);
+      mesh.lookAt(0, 0, 0);
+      env.add(mesh);
+    };
+    card(0xffffff, 4.0, 4, 3, 3, 4, 3);    // warm key card
+    card(0x9fd4ff, 1.6, 5, 3, -4, 2, 1);   // cool fill card
+    card(0x4de8ff, 2.2, 4, 2, 0, 3, -4);   // cyan rim card
+    card(0x0b1420, 1.0, 10, 10, 0, -5, 0); // dark floor
+    studioEnv = pm.fromScene(env, 0.04).texture;
+    pm.dispose();
+  } catch (e) {
+    console.info("[hologram] studio env unavailable", e?.message);
+    studioEnv = false; // don't retry every load
+  }
+  return studioEnv;
+}
+
+function setSolidLighting(on) {
+  lightRig.visible = !!on;
+  scene.environment = on ? ensureStudioEnv() || null : null;
+}
+
 /* ---------- state ---------- */
 const exploder = new Exploder();
 const rig = new FocusRig({ mount, mountHome: MOUNT_HOME, exploder, camera });
@@ -73,6 +135,18 @@ let hovered = null;
 let selected = null;
 let focusState = null;     // { scale, spin } captured at focus time, restored on unfocus
 let modelsReady = loadAllModels();
+
+// Phase 27 state — viewport-fitting expand, selective part expand, focus zoom.
+let preExplodeScale = null;          // scaleSpring.target before the expand
+const partedOut = new Map();         // cluster leader mesh -> [cluster meshes]
+let spinBeforePartOut = null;        // spin flag to restore when all collapse
+const focusScaleSpring = new Spring(1, 55, 13); // focused part grows 1.15x
+let focusScaleMesh = null;
+const focusBaseScale = new THREE.Vector3(1, 1, 1);
+const _tRight = new THREE.Vector3();
+const _tFwd = new THREE.Vector3();
+const _tDelta = new THREE.Vector3();
+const _tFit = new THREE.Vector3();
 
 /* ---------- voice-edit layers (Phase 26: natural-language editing) ----------
    Three spring-driven layers composed over the exploder/rig each frame:
@@ -107,6 +181,7 @@ async function load(id) {
   current = { id, name: def.name, group: built.group, animate: built.animate };
   mount.add(built.group);
   exploder.prepare(built.group);
+  setSolidLighting(built.group.userData?.renderMode === "solid");
   labels.setObjectName(def.name);
   root.visible = true;
   appearSpring.snap(0);
@@ -123,7 +198,12 @@ async function load(id) {
 
 function clearModel() {
   rig.reset();               // undim + un-drag while the materials are still alive
+  clearPartedOut(false);     // parted-out bookkeeping dies with the model
   if (focusState) { spin = focusState.spin; focusState = null; }
+  preExplodeScale = null;
+  focusScaleMesh = null;
+  focusScaleSpring.snap(1);
+  setSolidLighting(false);
   partRots.clear();          // edit layers die with the model (materials are
   hideStates.clear();        // disposed below — nothing to restore)
   snapModelRot();
@@ -148,6 +228,99 @@ function closeViewer() {
   syncPanel();
 }
 
+/* ---------- expand: viewport fit + selective part expand (Phase 27) ---------- */
+
+/** Max mount scale that keeps the model (at explode amount `amount`) inside
+ *  the viewport, from the camera fov/aspect + pedestal distance. Null for
+ *  models without explode radii (procedural/images keep their look). */
+function expandFitScale(amount) {
+  const r = exploder.radiusAt(amount);
+  if (!r) return null;
+  _tFit.copy(MOUNT_HOME).add(root.position); // pedestal focal point, world
+  const dist = camera.position.distanceTo(_tFit);
+  const halfH = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * dist;
+  const halfW = halfH * camera.aspect;
+  const fit = (Math.min(halfH, halfW) * 0.84) / r;
+  return THREE.MathUtils.clamp(fit, 0.3, 2.4);
+}
+
+/** One entry point for every global expand change (voice, panel, gestures):
+ *  scrubs the exploder AND auto-fits the scale so the expanded state is
+ *  always fully on screen, restoring the previous scale on reassembly. */
+function setExplode(amount) {
+  amount = THREE.MathUtils.clamp(Number.isFinite(amount) ? amount : 1, 0, 1);
+  exploder.amount = amount;
+  if (amount > 0.001) {
+    if (preExplodeScale == null) preExplodeScale = scaleSpring.target;
+    const fit = expandFitScale(amount);
+    if (fit != null) scaleSpring.target = Math.min(preExplodeScale, fit);
+  } else if (preExplodeScale != null) {
+    scaleSpring.target = preExplodeScale;
+    preExplodeScale = null;
+  }
+}
+
+function clearPartedOut(release = true) {
+  if (release) {
+    for (const cluster of partedOut.values()) {
+      for (const m of cluster) rig.releasePart(m);
+    }
+  }
+  partedOut.clear();
+  if (spinBeforePartOut != null) {
+    spin = spinBeforePartOut;
+    spinBeforePartOut = null;
+  }
+}
+
+/** "Pull out the helmet": float ONE part (plus its proximity cluster) to the
+ *  clear space camera-left of the pedestal; everything else stays assembled.
+ *  Stacks — each additional part takes the next slot down the column. */
+function expandPartCmd(d) {
+  if (!current) return;
+  const mesh = resolvePart(d.query);
+  if (!mesh) return toastNoPart(d.query || "?");
+  const cluster = exploder.clusterOf(mesh);
+  const leader = cluster[0] || mesh;
+  if (partedOut.has(leader)) { selectPart(mesh); return; } // already out
+  if (spinBeforePartOut == null) { spinBeforePartOut = spin; spin = false; }
+  const slot = partedOut.size;
+  partedOut.set(leader, cluster);
+
+  const mountScale = Math.max(0.001, mount.scale.x || scaleSpring.value || 1);
+  const clearance = (exploder.assembledRadius || 1.3) * mountScale;
+  // amount (0.1..1.5, default 0.6) scales the margin PAST the body — the
+  // clearance itself is guaranteed so the part never overlaps the assembly.
+  const k = THREE.MathUtils.clamp(Number.isFinite(d.amount) ? d.amount : 0.6, 0.1, 1.5);
+  _tRight.setFromMatrixColumn(camera.matrixWorld, 0).normalize();
+  camera.getWorldDirection(_tFwd);
+  const col = Math.floor(slot / 3), row = slot % 3;
+  _tDelta.set(0, 0, 0)
+    .addScaledVector(_tRight, -(clearance + 0.2 + 0.6 * k + col * 0.75)) // camera-left
+    .addScaledVector(_tFwd, -0.35);                                      // toward viewer
+  _tDelta.y += 0.35 - row * 0.45;                                        // stack column
+  for (const m of cluster) rig.holdPartOffset(m, _tDelta);
+  selectPart(mesh);
+}
+
+/** "Put the helmet back": spring that part's cluster home; when the last one
+ *  returns, the ambient spin resumes. */
+function collapsePartCmd(d) {
+  if (!current) return;
+  const mesh = resolvePart(d.query);
+  if (!mesh) return toastNoPart(d.query || "?");
+  const cluster = exploder.clusterOf(mesh);
+  const leader = cluster[0] || mesh;
+  const held = partedOut.get(leader);
+  if (!held) return;
+  for (const m of held) rig.releasePart(m);
+  partedOut.delete(leader);
+  if (!partedOut.size && spinBeforePartOut != null) {
+    spin = spinBeforePartOut;
+    spinBeforePartOut = null;
+  }
+}
+
 /* ---------- bus ---------- */
 JBus.on("hologram.load", (d) => {
   if (d?.object) {
@@ -155,10 +328,11 @@ JBus.on("hologram.load", (d) => {
     load(d.object);
   }
 });
-JBus.on("hologram.explode", () => { exploder.amount = 1; syncPanel(); });
+JBus.on("hologram.explode", () => { setExplode(1); syncPanel(); });
 JBus.on("hologram.reassemble", () => {
-  exploder.amount = 0;
+  setExplode(0);
   rig.releaseDrags(); // dragged parts spring home with the assembly
+  clearPartedOut();
   syncPanel();
 });
 
@@ -177,6 +351,10 @@ JBus.on("hologram.command", (d) => {
     case "highlight": highlightByName(d.query || ""); break;
     case "focus": focusByName(d.query || ""); break;
     case "unfocus": unfocusView(); break;
+    case "expand": setExplode(Number.isFinite(d.amount) ? d.amount : 1); break;
+    case "expand_part": expandPartCmd(d); break;
+    case "collapse_part": collapsePartCmd(d); break;
+    case "render_mode": renderModeCmd(d); break;
     case "move_part": movePartCmd(d); break;
     case "rotate_part": rotatePartCmd(d); break;
     case "hide_part": hidePartCmd(d); break;
@@ -297,6 +475,20 @@ function highlightByName(query) {
   else toastNoPart(query);
 }
 
+/* ---------- render mode (Phase 27: realistic <-> schematic) ---------- */
+function renderModeCmd(d) {
+  const mode = d.mode === "solid" || d.mode === "holo" ? d.mode : null;
+  if (!mode || !current) return;
+  if (setRenderMode(current.id, mode)) {
+    load(current.id); // rebuild with the new materials (source is cached)
+    window.toast?.("info", mode === "solid"
+      ? "Rendering with real materials."
+      : "Back to the schematic view.");
+  } else {
+    window.toast?.("warn", "This projection is schematic-only — no source materials.");
+  }
+}
+
 /* ---------- focus (Tony-Stark push-in) ---------- */
 function focusByName(query) {
   if (!current) return;
@@ -317,11 +509,22 @@ function focusPart(mesh) {
   // boost value never gets baked into the restore state.
   if (selected && selected !== mesh) setBoost(selected, 0);
   rig.focus(mesh, current.group);
+  // "Full focus" feel: the focused part itself grows 1.15x on a spring.
+  if (focusScaleMesh && focusScaleMesh !== mesh) {
+    focusScaleMesh.scale.copy(focusBaseScale);
+  }
+  if (focusScaleMesh !== mesh) {
+    focusScaleMesh = mesh;
+    focusBaseScale.copy(mesh.scale);
+    focusScaleSpring.snap(1);
+  }
+  focusScaleSpring.target = 1.15;
   selectPart(mesh);
   syncPanel();
 }
 
 function unfocusView() {
+  focusScaleSpring.target = 1; // focused part shrinks back to its base size
   if (rig.active) {
     rig.unfocus();
     if (focusState) {
@@ -411,8 +614,9 @@ function rotateModelCmd(d) {
 
 /** One command back to pristine: moves, rotations, hides, explode, focus. */
 function resetLayout() {
-  exploder.amount = 0;
+  setExplode(0);
   rig.releaseDrags();
+  clearPartedOut();
   unfocusView();
   selectPart(null);
   for (const r of partRots.values()) r.spring.setTarget(0, 0, 0);
@@ -471,10 +675,11 @@ function updateEditLayers(dt) {
 JBus.on("gesture.action", (g) => {
   if (!current) return;
   switch (g.name) {
-    case "explode": exploder.amount = 1; break;
+    case "explode": setExplode(1); break;
     case "fist":
-      exploder.amount = 0;
+      setExplode(0);
       rig.releaseDrags(); // fist also sends dragged parts home
+      clearPartedOut();
       break;
     case "pinch_move":
       if (selected) {
@@ -626,6 +831,17 @@ onFrame((dt, t) => {
     mp.needsUpdate = true;
   }
   rig.update(dt); // AFTER the exploder: drags compose, focus glide tracks
+  // Focused-part scale-up (composes over everything positional).
+  if (focusScaleMesh) {
+    focusScaleSpring.update(dt);
+    const fs = focusScaleSpring.value;
+    focusScaleMesh.scale.set(
+      focusBaseScale.x * fs, focusBaseScale.y * fs, focusBaseScale.z * fs);
+    if (focusScaleSpring.settled && focusScaleSpring.target === 1) {
+      focusScaleMesh.scale.copy(focusBaseScale); // exact restore, hand back
+      focusScaleMesh = null;
+    }
+  }
   updateEditLayers(dt); // voice edits last — they win over dim/boost writes
   labels.update();
 });
@@ -667,7 +883,10 @@ window.Panels?.register({
       if (current) sel.value = current.id;
     });
     sel.onchange = () => load(sel.value);
-    body.querySelector("#holo-explode").onclick = () => { exploder.toggle(); syncPanel(); };
+    body.querySelector("#holo-explode").onclick = () => {
+      setExplode(exploder.amount > 0.5 ? 0 : 1);
+      syncPanel();
+    };
     body.querySelector("#holo-spin").onclick = () => { spin = !spin; syncPanel(); };
     body.querySelector("#holo-gestures").onclick = () => window.Gestures?.toggle();
     body.querySelector("#holo-window")?.addEventListener("click", () =>

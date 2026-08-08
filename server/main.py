@@ -48,17 +48,18 @@ log = logging.getLogger("jarvis.main")
 # Topics clients may publish INTO the bus.
 CLIENT_PUB_ALLOW = (
     "chat.user", "confirm.response", "gesture.event", "client.hello",
-    "smarthome.command", "lab.command", "tutor.command", "style.command",
+    "smarthome.command", "lab.command", "tutor.command", "teach.request",
+    "style.command",
     "hologram.request", "hologram.state", "whiteboard.command",
     "budget.get", "telemetry.get", "memory.command", "voice.transcript",
-    "voice.interrupt", "voice.command",
+    "voice.interrupt", "voice.command", "screen.stream", "desktop.abort",
 )
 
 # Topic patterns forwarded OUT to every connected client.
 CLIENT_FWD_PATTERNS = (
     "chat.*", "ui.*", "confirm.request", "hologram.*", "whiteboard.*",
     "telemetry.update", "budget.*", "smarthome.*", "lab.*", "tutor.*",
-    "style.*", "toast", "gesture.key", "memory.state", "voice.*",
+    "style.*", "toast", "gesture.key", "memory.state", "voice.*", "screen.*",
 )
 
 
@@ -123,6 +124,42 @@ async def cache_policy(request: Request, call_next):
 @app.get("/api/health")
 async def health():
     return {"status": "online", "name": "JARVIS"}
+
+
+def _pin_ok_screen(request: "Request") -> bool:
+    """Pin check for /api/screen. An <img> tag can't set headers, so we also
+    accept the code via the ?pin= query param (same constant-time compare)."""
+    import hmac
+
+    from .config import settings as s
+
+    if not s.pin:
+        return True
+    supplied = request.headers.get("x-jarvis-pin", "") or request.query_params.get("pin", "")
+    return hmac.compare_digest(supplied, s.pin)
+
+
+@app.get("/api/screen")
+async def screen_frame(request: Request):
+    """Return the latest captured screenshot as a JPEG (local only).
+
+    The frame is produced by server/desktop_control.py's see_screen / stream.
+    Never leaves the machine except through this pin-checked LAN endpoint.
+    """
+    if not _pin_ok_screen(request):
+        return JSONResponse({"error": "access code required"}, status_code=401)
+    from .desktop_control import get_last_frame
+
+    frame = get_last_frame()
+    if not frame:
+        return JSONResponse(
+            {"error": "no screen frame yet — run see_screen"}, status_code=404
+        )
+    return Response(
+        content=frame[0],
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.get("/hologram")

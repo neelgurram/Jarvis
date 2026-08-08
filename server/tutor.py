@@ -166,7 +166,17 @@ class Tutor:
         await self._publish_content(
             {"kind": "explanation", "topic": topic, "depth": depth, "text": text}
         )
-        await self._spoken("On the board now, sir.")
+        # Teach on the whiteboard too: the EXPLAIN button (and any voice explain
+        # that reaches the tutor) now produces the full progressive-reveal
+        # lesson, not just text. The teaching engine speaks its own intro, so we
+        # skip the generic spoken line here to avoid talking over it.
+        try:
+            await self.bus.publish(
+                "teach.request", {"topic": topic, "depth": depth}
+            )
+        except Exception:
+            log.exception("tutor failed to fire teach.request")
+            await self._spoken("On the board now, sir.")
 
     async def _socratic(self, data: dict) -> None:
         """One guiding question that builds on session history (Phase 20 step 2)."""

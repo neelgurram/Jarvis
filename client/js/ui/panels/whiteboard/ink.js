@@ -377,6 +377,236 @@ export function highlightRing(ctx, n, prog) {
   );
 }
 
+/* ---------------- teaching-lesson primitives ---------------- */
+// Wrap `text` to `maxW` px in the current ctx font; returns an array of lines.
+function wrapLines(ctx, text, maxW) {
+  const words = String(text || "").split(/\s+/).filter(Boolean);
+  const lines = [];
+  let cur = "";
+  for (const word of words) {
+    const trial = cur ? cur + " " + word : word;
+    let w = maxW + 1;
+    try {
+      w = ctx.measureText(trial).width;
+    } catch {
+      /* keep overflow guess */
+    }
+    if (w > maxW && cur) {
+      lines.push(cur);
+      cur = word;
+    } else {
+      cur = trial;
+    }
+  }
+  if (cur) lines.push(cur);
+  return lines.length ? lines : [""];
+}
+
+// How many characters of a wrapped block to reveal at progress `prog`.
+function typedSlice(lines, prog) {
+  const total = lines.reduce((n, l) => n + l.length, 0);
+  const show = prog >= 1 ? total : Math.floor(clamp01(prog) * total);
+  const out = [];
+  let left = show;
+  for (const line of lines) {
+    if (left <= 0) {
+      out.push("");
+      continue;
+    }
+    out.push(line.slice(0, left));
+    left -= line.length;
+  }
+  return out;
+}
+
+// Section header (Orbitron-ish, cyan) with an amber rule wiping in beneath it.
+// o: {x, y, w, prog, time}
+export function section(ctx, o = {}) {
+  const p = palette();
+  const t = clamp01(o.prog == null ? 1 : o.prog);
+  const label = String(o.text || "").toUpperCase();
+  typeOn(ctx, {
+    x: o.x,
+    y: o.y,
+    text: label,
+    size: 13,
+    prog: t,
+    time: o.time,
+    caret: t < 1,
+    font: '700 13px "Orbitron", sans-serif',
+    color: p.cyan,
+    glowColor: p.cyan,
+  });
+  let tw = 90;
+  try {
+    ctx.save();
+    ctx.font = '700 13px "Orbitron", sans-serif';
+    tw = ctx.measureText(label).width;
+    ctx.restore();
+  } catch {
+    /* keep fallback */
+  }
+  const ruleW = Math.max(tw + 6, o.w || 0);
+  const xe = o.x + ruleW * easeOut(t);
+  if (xe > o.x + 2) {
+    glowStroke(
+      ctx,
+      (c) => {
+        c.moveTo(o.x, o.y + 18);
+        c.lineTo(xe, o.y + 18);
+      },
+      { color: p.amber, alpha: 0.7, coreWidth: 1.4, glowWidth: 2.5 }
+    );
+  }
+}
+
+// Checklist / step line. A holo check mark (green) or step dot draws in first,
+// then the text types on beside it. o: {x, y, w, text, check, prog, time}
+export function bullet(ctx, o = {}) {
+  const p = palette();
+  const t = clamp01(o.prog == null ? 1 : o.prog);
+  const size = 12.5;
+  const boxT = clamp01(t / 0.28); // marker completes in the first ~28%
+  const bx = o.x;
+  const by = o.y + 1;
+
+  if (o.check) {
+    // small rounded box + green check that draws on
+    glowStroke(
+      ctx,
+      (c) => {
+        const s = 12;
+        c.moveTo(bx + 2, by);
+        c.lineTo(bx + s, by);
+        c.lineTo(bx + s, by + s - 2);
+        c.lineTo(bx + 2, by + s - 2);
+        c.closePath();
+      },
+      { color: p.cyan, alpha: 0.55 * boxT, coreWidth: 1.2 }
+    );
+    if (boxT > 0.15) {
+      const ca = clamp01((boxT - 0.15) / 0.85);
+      const s = 12;
+      glowStroke(
+        ctx,
+        (c) => {
+          c.moveTo(bx + 3, by + s / 2);
+          c.lineTo(bx + s / 2 - 0.5, by + s - 3);
+          c.lineTo(bx + s + 1, by + 1);
+        },
+        { color: p.green, alpha: ca, coreWidth: 1.6, glowWidth: 3 }
+      );
+    }
+  } else {
+    // step dot
+    ctx.save();
+    try {
+      ctx.globalAlpha = boxT;
+      ctx.shadowColor = p.cyan;
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = alpha(p.cyan, 0.9);
+      ctx.beginPath();
+      ctx.arc(bx + 4, by + 5, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+    } catch {
+      /* dot is decoration */
+    }
+    ctx.restore();
+  }
+
+  // text types on after the marker (remap prog so text starts once marker set)
+  const textProg = clamp01((t - 0.22) / 0.78);
+  const tx = o.x + 20;
+  const maxW = Math.max(40, (o.w || 42) - 4);
+  ctx.save();
+  ctx.font = textFont(size);
+  const lines = wrapLines(ctx, o.text, maxW);
+  ctx.restore();
+  const shown = typedSlice(lines, textProg);
+  const lh = size * 1.32;
+  for (let i = 0; i < shown.length; i++) {
+    glowText(ctx, shown[i], tx, o.y + i * lh, {
+      font: textFont(size),
+      color: p.text,
+      glowColor: p.cyan,
+    });
+  }
+}
+
+// Key-concept card: a materialising box, a bold cyan TERM, and its definition
+// wrapped beneath in dimmer text. o: {x, y, w, term, def, prog, time}
+export function concept(ctx, o = {}) {
+  const p = palette();
+  const t = clamp01(o.prog == null ? 1 : o.prog);
+  const termSize = 13;
+  const defSize = 11;
+  const x = o.x;
+  const y = o.y;
+  const wPx = o.w;
+
+  // measure to size the box height (term line + wrapped def lines)
+  ctx.save();
+  ctx.font = textFont(defSize);
+  const defLines = wrapLines(ctx, o.def, wPx - 18);
+  ctx.restore();
+  const padY = 6;
+  const termH = 18;
+  const defH = defLines.length * defSize * 1.28;
+  const boxH = padY * 2 + termH + (o.def ? defH + 2 : 0);
+
+  // box materialises (scales/fades in) over the first 30%
+  const boxT = easeOut(clamp01(t / 0.3));
+  ctx.save();
+  try {
+    ctx.globalAlpha = clamp01(t / 0.3);
+    const cx = x + wPx / 2;
+    const cy = y + boxH / 2;
+    const sc = 0.85 + 0.15 * boxT;
+    ctx.translate(cx, cy);
+    ctx.scale(sc, sc);
+    ctx.translate(-cx, -cy);
+    ctx.fillStyle = alpha(p.cyan, 0.05);
+    ctx.beginPath();
+    roundRectPath(ctx, x, y, wPx, boxH, 5);
+    ctx.fill();
+    glowStroke(ctx, (c) => roundRectPath(c, x, y, wPx, boxH, 5), {
+      color: p.cyan,
+    });
+  } catch {
+    /* skip malformed card */
+  }
+  ctx.restore();
+
+  // term types on (30%..65%), bold cyan
+  const termProg = clamp01((t - 0.3) / 0.35);
+  ctx.save();
+  ctx.font = `700 ${termSize}px "Rajdhani", sans-serif`;
+  const termLines = wrapLines(ctx, o.term, wPx - 16);
+  ctx.restore();
+  const termShown = typedSlice(termLines, termProg);
+  for (let i = 0; i < termShown.length; i++) {
+    glowText(ctx, termShown[i], x + 8, y + padY + i * termSize * 1.2, {
+      font: `700 ${termSize}px "Rajdhani", sans-serif`,
+      color: p.bright,
+      glowColor: p.cyan,
+    });
+  }
+
+  // definition types on last (65%..100%), dimmer
+  if (o.def) {
+    const defProg = clamp01((t - 0.6) / 0.4);
+    const defShown = typedSlice(defLines, defProg);
+    const dy = y + padY + termLines.length * termSize * 1.2 + 3;
+    for (let i = 0; i < defShown.length; i++) {
+      glowText(ctx, defShown[i], x + 8, dy + i * defSize * 1.28, {
+        font: textFont(defSize),
+        color: p.faintText,
+        glowColor: p.dim,
+      });
+    }
+  }
+}
+
 /* ---------------- blueprint dot-grid backdrop ---------------- */
 export function dotGrid(ctx, W, H) {
   const p = palette();

@@ -12,6 +12,10 @@
 //   {op:"highlight", id}
 //   {op:"stroke", points:[[x,y]...], width, color}
 //   {op:"clear"}
+// Teaching-lesson ops (progressive-reveal study board):
+//   {op:"section", x, y, text}            section header + underline rule
+//   {op:"bullet",  x, y, w, text, check}  checklist / step line
+//   {op:"concept", x, y, w, term, def}    key-concept box: bold term + definition
 // Unknown or malformed ops are skipped silently — bad data must never
 // blank the board or throw.
 
@@ -110,6 +114,41 @@ export function sanitizeOp(raw) {
       const out = { op: "stroke", points: pts, width: clamp(raw.width, 1, 6, 2) };
       if (raw.color === "amber") out.color = "amber";
       return out;
+    }
+    case "section": {
+      const text = str(raw.text, 60).trim();
+      if (!text) return null;
+      return {
+        op: "section",
+        x: clamp(raw.x, 0, 100, 6),
+        y: clamp(raw.y, 0, 100, 8),
+        text,
+      };
+    }
+    case "bullet": {
+      const text = str(raw.text, 200).trim();
+      if (!text) return null;
+      return {
+        op: "bullet",
+        x: clamp(raw.x, 0, 100, 6),
+        y: clamp(raw.y, 0, 100, 20),
+        w: clamp(raw.w, 4, 100, 42),
+        text,
+        check: raw.check !== false && raw.check !== 0,
+      };
+    }
+    case "concept": {
+      const term = str(raw.term, 60).trim();
+      const def = str(raw.def, 200).trim();
+      if (!term && !def) return null;
+      return {
+        op: "concept",
+        x: clamp(raw.x, 0, 100, 6),
+        y: clamp(raw.y, 0, 100, 20),
+        w: clamp(raw.w, 8, 100, 42),
+        term,
+        def,
+      };
     }
     case "clear":
       return { op: "clear" };
@@ -256,6 +295,27 @@ export function hitIndex(ctx, ops, px, py, W, H) {
       case "arrow": {
         const r = resolveArrow(op, nodes, W, H);
         if (r) hit = segDist(px, py, r.a.x, r.a.y, r.b.x, r.b.y) < R;
+        break;
+      }
+      case "section": {
+        const x = vx(op.x, W);
+        const y = vy(op.y, H);
+        const w = (op.w != null ? op.w : 30) / 100 * Math.max(1, W - PAD * 2);
+        hit = px > x - 5 && px < x + Math.max(90, w) + 6 && py > y - 6 && py < y + 22;
+        break;
+      }
+      case "bullet": {
+        const x = vx(op.x, W);
+        const y = vy(op.y, H);
+        const w = (op.w / 100) * Math.max(1, W - PAD * 2);
+        hit = px > x - 5 && px < x + Math.max(60, w) + 6 && py > y - 6 && py < y + 22;
+        break;
+      }
+      case "concept": {
+        const x = vx(op.x, W);
+        const y = vy(op.y, H);
+        const w = (op.w / 100) * Math.max(1, W - PAD * 2);
+        hit = px > x - 5 && px < x + w + 6 && py > y - 6 && py < y + 44;
         break;
       }
       default:

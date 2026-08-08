@@ -51,6 +51,42 @@ export function holoSurface(colorHex = 0x4de8ff) {
   });
 }
 
+/* Fresnel-only rim shell — layered OVER real PBR materials in the solid
+   render mode so a textured part still reads as light projection. Same
+   uBoost alpha contract as holoSurface (alpha x (1 + uBoost*1.2)) so the
+   focus-rig dim and hide fades treat it exactly like any holo material. */
+const RIM_FRAG = /* glsl */ `
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uBoost;
+varying vec3 vNormal;
+varying vec3 vViewDir;
+varying float vWorldY;
+void main() {
+  float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 3.0);
+  float scan = smoothstep(0.0, 0.12, 0.12 - abs(fract(vWorldY * 0.5 - uTime * 0.12) - 0.5) * 0.24);
+  float a = fresnel * 0.42 + scan * 0.025;
+  vec3 col = uColor * (0.55 + fresnel * 1.6);
+  gl_FragColor = vec4(col * (1.0 + uBoost), clamp(a * (1.0 + uBoost * 1.2), 0.0, 1.0));
+}
+`;
+
+export function holoRim(colorHex = 0x4de8ff) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uTime: holoTime,
+      uBoost: { value: 0 },
+    },
+    vertexShader: SURF_VERT,
+    fragmentShader: RIM_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.FrontSide,
+  });
+}
+
 export function holoEdges(geometry, colorHex = 0x7cebff, opacity = 0.55) {
   return new THREE.LineSegments(
     new THREE.EdgesGeometry(geometry, 18),
@@ -84,6 +120,12 @@ export function setBoost(mesh, boost) {
   if (mesh.material?.uniforms?.uBoost) mesh.material.uniforms.uBoost.value = boost;
   const line = mesh.children.find((c) => c.isLineSegments);
   if (line) line.material.opacity = 0.55 + boost * 0.45;
+  // Solid-mode parts carry the highlight on their fresnel rim shell.
+  for (const c of mesh.children) {
+    if (c.userData?.holoRim && c.material?.uniforms?.uBoost) {
+      c.material.uniforms.uBoost.value = boost;
+    }
+  }
 }
 
 /* ================= schematic layer — 3D blueprint annotations =============

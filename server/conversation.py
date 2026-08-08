@@ -125,6 +125,23 @@ async def on_chat_user(topic: str, data) -> None:
         await bus.publish("ui.open", {"panel": module, "context": text})
     if intent.hologram_object:
         await bus.publish("hologram.load", {"object": intent.hologram_object, "source": "voice"})
+
+    # Teaching (Phase 14/20/21): "explain/teach me X" drives the whiteboard
+    # lesson — key concepts, takeaways, a diagram — narrated as it's drawn.
+    teach_m = re.search(
+        r"\b(?:explain|teach me(?: about)?|walk me through|help me understand|"
+        r"break down|what is|how (?:do(?:es)?|to)|tell me about)\b\s+(?P<topic>.{3,80})",
+        text, re.I,
+    )
+    if teach_m and ("tutor" in intent.modules or "whiteboard" in intent.modules
+                    or re.match(r"^\s*(explain|teach me|walk me through)", text, re.I)):
+        topic = teach_m.group("topic").strip(" ?.!")
+        depth = 3 if intent.path == "deep" else 2
+        await bus.publish("ui.open", {"panel": "whiteboard", "context": topic})
+        await bus.publish("teach.request", {"topic": topic, "depth": depth})
+        if memory:
+            memory.add_message("user", text, session)
+        return
         # Pure projection request (no teaching): deterministic reply — the LLM
         # must never freestyle-narrate what the viewer did or didn't load.
         if "tutor" not in intent.modules and "whiteboard" not in intent.modules:
@@ -176,14 +193,23 @@ async def on_chat_user(topic: str, data) -> None:
                 )
                 return
 
-    # Computer control (Phase 6): "open calculator", "search for X",
-    # "delete <file>" — parsed to real tools; risky ones confirm on screen.
+    # Desktop control (Phase 6+): "open google", "look at my screen",
+    # "type ..." — screen/browser/keyboard verbs. Risky ones confirm.
     try:
-        from .computer_control import parse_command
+        from .computer_control import parse_desktop
 
-        cmd = parse_command(text)
+        cmd = parse_desktop(text)
     except Exception:
         cmd = None
+    # Computer control (Phase 6): "open calculator", "search for X",
+    # "delete <file>" — parsed to real tools; risky ones confirm on screen.
+    if cmd is None:
+        try:
+            from .computer_control import parse_command
+
+            cmd = parse_command(text)
+        except Exception:
+            cmd = None
     if cmd:
         import asyncio
 

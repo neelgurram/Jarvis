@@ -28,6 +28,8 @@ const _dir = new THREE.Vector3();
 const _right = new THREE.Vector3();
 const _up = new THREE.Vector3();
 const _pt = new THREE.Vector3();
+const _off = new THREE.Vector3();
+const _m3 = new THREE.Matrix3();
 
 function materialsOf(obj) {
   if (!obj.material) return [];
@@ -195,6 +197,25 @@ export class FocusRig {
     if (mesh === this.focusMesh) this.pinned = true; // don't re-center against it
   }
 
+  /** Selective expand (Phase 27): hold a part at an ABSOLUTE world-space
+   *  delta from its explode-composed position. The same drag-spring system
+   *  as pointer drags, so it stacks with explode and springs home cleanly. */
+  holdPartOffset(mesh, worldDelta) {
+    if (!mesh || !mesh.parent) return;
+    const d = this._ensureDrag(mesh);
+    const parent = mesh.parent;
+    parent.updateWorldMatrix(true, false);
+    _m3.setFromMatrix4(parent.matrixWorld).invert();
+    _v2.copy(worldDelta).applyMatrix3(_m3); // world delta -> parent-local delta
+    d.spring.setTarget(_v2.x, _v2.y, _v2.z);
+  }
+
+  /** Spring ONE part's drag/hold offset back to zero (collapse_part). */
+  releasePart(mesh) {
+    const d = this.drags.get(mesh);
+    if (d) d.spring.setTarget(0, 0, 0);
+  }
+
   /** Spring every dragged part back home (fist / reassemble). */
   releaseDrags() {
     for (const d of this.drags.values()) d.spring.setTarget(0, 0, 0);
@@ -206,15 +227,18 @@ export class FocusRig {
   /* ---------- per-frame ---------- */
 
   update(dt) {
-    // 1. Drag offsets — absolute rewrite: home + explode + drag.
+    // 1. Drag offsets — absolute rewrite: home + explode + drag. The explode
+    //    term goes through Exploder.offsetOf so staged GLB motion stays in
+    //    sync with what the exploder itself writes.
     const a = this.exploder.spring.value;
     for (const [mesh, d] of this.drags) {
       d.spring.update(dt);
       const e = d.entry;
+      this.exploder.offsetOf(e, a, _off);
       mesh.position.set(
-        e.home.x + e.dir.x * e.dist * a + d.spring.x.value,
-        e.home.y + e.dir.y * e.dist * a + d.spring.y.value,
-        e.home.z + e.dir.z * e.dist * a + d.spring.z.value
+        e.home.x + _off.x + d.spring.x.value,
+        e.home.y + _off.y + d.spring.y.value,
+        e.home.z + _off.z + d.spring.z.value
       );
       if (mesh !== this.draggingMesh && this._sprungHome(d.spring)) {
         this.drags.delete(mesh); // settled at zero — hand back to the exploder
@@ -294,10 +318,11 @@ export class FocusRig {
     parent.worldToLocal(_v2);
     const a = this.exploder.spring.value;
     const e = d.entry;
+    this.exploder.offsetOf(e, a, _off);
     d.spring.setTarget(
-      _v2.x - (e.home.x + e.dir.x * e.dist * a),
-      _v2.y - (e.home.y + e.dir.y * e.dist * a),
-      _v2.z - (e.home.z + e.dir.z * e.dist * a)
+      _v2.x - (e.home.x + _off.x),
+      _v2.y - (e.home.y + _off.y),
+      _v2.z - (e.home.z + _off.z)
     );
   }
 

@@ -18,15 +18,18 @@ resource_monitor = None
 smart_home = None
 lab = None
 tutor = None
+teaching = None
 style_clone = None
 voice_pipeline = None
 proactive = None
 computer_control = None
+desktop_control = None
 
 
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
-        style_clone, voice_pipeline, proactive, computer_control
+        teaching, style_clone, voice_pipeline, proactive, computer_control, \
+        desktop_control
 
     import asyncio
 
@@ -73,6 +76,13 @@ async def startup(bus) -> None:
         conversation.tutor = tutor
     except Exception:
         log.exception("tutor failed to start")
+
+    try:
+        from .teaching import Teaching
+
+        teaching = Teaching(memory, router, bus)
+    except Exception:
+        log.exception("teaching engine failed to start")
 
     try:
         from .resource_monitor import ResourceMonitor
@@ -123,6 +133,13 @@ async def startup(bus) -> None:
         computer_control = ComputerControl(bus)
     except Exception:
         log.exception("computer control failed to start")
+
+    try:
+        from .desktop_control import DesktopControl
+
+        desktop_control = DesktopControl(bus)
+    except Exception:
+        log.exception("desktop control failed to start")
 
     try:
         from .proactive import Proactive
