@@ -157,9 +157,11 @@ function bondMaterial(hex = 0x8fe8ff) {
 
 /* ---------- stage plumbing (own pedestal, mirrors viewer.js) ---------- */
 const HOLO_DISPLAY = document.body.classList.contains("holo-display");
+// Center-left of the workspace so a molecule stays in the clear zone when the
+// work panels dock to the right (showcaseLayout).
 const PEDESTAL = HOLO_DISPLAY
   ? new THREE.Vector3(0, 0, 0.5)
-  : new THREE.Vector3(1.75, 0, 0.2);
+  : new THREE.Vector3(0.1, 0, 0.4);
 const MOUNT_HOME = new THREE.Vector3(0, 1.3, 0);
 const ENVELOPE = 2.4; // longest molecule dimension, world units
 
@@ -387,13 +389,30 @@ function show(payload) {
     window.toast?.("warn", "Empty molecule payload — nothing to project.");
     return;
   }
-  if (!Array.isArray(payload.atoms) || payload.atoms.length === 0) {
+  // Frame-only payloads (from the simulation engine) carry no top-level atoms —
+  // the structure lives in `frames`. Derive the assembled molecule from the
+  // FINAL frame so it renders (and can animate the build). This is the fix for
+  // "simulation shows the whiteboard but no hologram".
+  let base = payload;
+  let frameList = payload.frames;
+  if (frameList && !Array.isArray(frameList) && Array.isArray(frameList.frames)) {
+    frameList = frameList.frames;
+  }
+  if ((!Array.isArray(payload.atoms) || payload.atoms.length === 0)
+      && Array.isArray(frameList) && frameList.length) {
+    const last = frameList[frameList.length - 1];
+    if (last && Array.isArray(last.atoms) && last.atoms.length) {
+      base = { ...payload, atoms: last.atoms, bonds: last.bonds || [], frames: frameList };
+    }
+  }
+  if (!Array.isArray(base.atoms) || base.atoms.length === 0) {
     window.toast?.("warn", "Molecule payload had no atoms.");
     return;
   }
 
-  const ok = buildMolecule(payload);
+  const ok = buildMolecule(base);
   if (!ok) return;
+  payload = base;
 
   animMode = ["assemble", "vibrate", "stress"].includes(payload.animate)
     ? payload.animate : null;
@@ -407,18 +426,42 @@ function show(payload) {
 
   root.visible = true;
   appearSpring.snap(0); appearSpring.target = 1;
-  scaleSpring.snap(HOLO_DISPLAY ? 1.15 : 1);
+  scaleSpring.snap(HOLO_DISPLAY ? 1.15 : 1.05);
   spin = true;
   mount.rotation.set(0, 0, 0);
-  lookTarget.set(HOLO_DISPLAY ? 0 : 0.8, 1.15, 0);
+  lookTarget.set(HOLO_DISPLAY ? 0 : 0.1, 1.15, 0);
 
   const label = typeof payload.label === "string" && payload.label.trim()
     ? payload.label.trim() : "Molecule";
   setLabel(label);
   buildLegend();
   ensureControls();
+  showcaseLayout();  // holograms get visual priority — dock work panels aside
   window.toast?.("info", `Projecting ${label}`);
   JBus.emitLocal("molsim.rendered", { label, atoms: atoms.length, bonds: bonds.length });
+}
+
+// A hologram is the star: dock big work panels (whiteboard, R&D, research) to a
+// compact right-hand column so the 3D structure center-stage is never covered.
+function showcaseLayout() {
+  const P = window.Panels;
+  if (!P) return;
+  const w = innerWidth, h = innerHeight;
+  const colW = Math.min(430, Math.max(340, w * 0.30));
+  const colX = w - colW - 14;
+  let y = 62;
+  for (const id of ["whiteboard", "rnd", "research", "tutor"]) {
+    const el = P.isOpen?.(id) ? P.el?.(id) : null;
+    if (!el) continue;
+    el.classList.remove("fullscreen");
+    el.style.left = colX + "px";
+    el.style.top = y + "px";
+    el.style.width = colW + "px";
+    el.style.height = Math.min(360, h - y - 90) + "px";
+    el.querySelector(".panel-body") && el.dispatchEvent(new Event("pointerdown"));
+    try { P.el(id).__def?.onResize?.(); } catch {}
+    y += Math.min(360, h - y - 90) + 12;
+  }
 }
 
 function close() {
