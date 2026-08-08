@@ -104,15 +104,6 @@ async def on_chat_user(topic: str, data) -> None:
                 memory.add_message("user", text, session)
             return
 
-    if _w.simulation and re.search(
-        r"\b(simulat\w+|synthesi[sz]e|create the|make (?:some |a )?\w+ (?:fluid|"
-        r"polymer|material|silk|plastic|compound)|run a simulation)\b", text, re.I,
-    ):
-        await bus.publish("simulate.request", {"query": text, "session": session})
-        if memory:
-            memory.add_message("user", text, session)
-        return
-
     mol_m = re.search(
         r"\b(?:show|pull up|project|display|bring up)\b(?:\s+me)?\s+"
         r"(?:the\s+)?(?:molecul\w+\s+structure\s+of\s+|structure\s+of\s+|"
@@ -173,29 +164,52 @@ async def on_chat_user(topic: str, data) -> None:
 
     await bus.publish("chat.thinking", {"path": intent.path})
 
-    # R&D engine: real calculation/simulation/design questions run through the
-    # compute engine (materials, chemistry, physics) — JARVIS shows the work on
-    # the whiteboard + R&D panel. Fires before teaching so "calculate/design/
-    # is it possible to build X" computes rather than merely explains.
+    # R&D MODE — the autonomous research/engineering workspace. Any R&D-shaped
+    # request (build a compound, test a material, simulate making something,
+    # write code, calculate, verify) routes here WITHOUT a magic phrase; R&D
+    # mode classifies it, dispatches to the right engine (chemistry, materials,
+    # physics, simulation, code), auto-projects a hologram, and runs the
+    # accuracy checker on the result. This is what makes him Jarvis.
     from . import wiring as _wiring
 
-    research_trigger = re.search(
-        r"\b(calculate|compute|run the (?:numbers|calculation|simulation)|simulate|"
-        r"design|how (?:strong|thick|much force|many|heavy)|what (?:material|diameter|"
-        r"thickness|cross.?section)|is (?:it|a|this|that|there) .{0,40}possible|"
-        r"is .{0,30}\b(feasible|realistic|achievable)|could (?:i|we|you|it|a) .{0,30}"
-        r"(?:build|make|hold|support|work)|would .{0,30}\b(hold|support|work|break)|"
-        r"tensile|load[- ]bearing|molecular weight|factor of safety|"
-        r"how (?:do i|would i|to|can i|could i) (?:build|make)|"
-        r"strong enough|hold (?:me|a person|my weight|us)|"
-        r"pendulum|trajectory|projectile|stress|strain|deflection)\b"
-        r"|\bcompare\b.{0,40}\b(strength|material|silk|kevlar|steel|carbon|fib(?:er|re)|"
-        r"dyneema|nylon|titanium|aluminum|aluminium|tensile|graphene|spider)\b",
+    rnd_trigger = re.search(
+        # science / compute verbs
+        r"\b(simulat\w+|synthesi[sz]e|calculate|compute|run the (?:numbers|"
+        r"calculation|simulation)|run a simulation|tensile|load[- ]bearing|"
+        r"molecular weight|factor of safety|pendulum|trajectory|projectile|"
+        r"stress|strain|deflection|how (?:strong|thick|much force|many|heavy)|"
+        r"what (?:material|diameter|thickness|cross.?section)|strong enough|"
+        r"hold (?:me|a person|my weight|us)|"
+        # feasibility
+        r"is (?:it|a|this|that|there) .{0,40}possible|is .{0,30}(?:feasible|"
+        r"realistic|achievable)|could (?:i|we|you|it|a) .{0,30}(?:build|make|"
+        r"hold|support|work)|would .{0,30}(?:hold|support|work|break)|"
+        # code development
+        r"write (?:me )?(?:some )?(?:code|a (?:program|script|function))|"
+        r"\bcode (?:to|for|that)|\bprogram (?:to|that)|\bscript (?:to|that)|"
+        r"\balgorithm\b|"
+        # verification / analysis
+        r"verify|check the accuracy|analy[sz]e (?:the|this|whether)|"
+        r"test (?:if|whether|how))\b"
+        # build/make/synthesize <anything> paired with check/verify/test/see
+        r"|\b(?:build|make|create|synthesi[sz]e|assemble|develop|design)\b"
+        r"[^.?!]{0,40}\b(?:and |then )?(?:check|verify|test|analy[sz]e|"
+        r"see if|confirm|validate)\b"
+        # build/make/design + an R&D object
+        r"|\b(?:build|make|create|develop|design|engineer|formulate|fabricate|"
+        r"invent|model)\b[^.?!]{0,44}\b(compound|material|molecule|structure|"
+        r"polymer|fluid|alloy|plastic|silk|app|application|program|script|code|"
+        r"function|website|algorithm|device|circuit|chemical|solution|mixture|"
+        r"substance|web|reactor|prototype)\b"
+        # compare materials
+        r"|\bcompare\b.{0,40}\b(strength|material|silk|kevlar|steel|carbon|"
+        r"fib(?:er|re)|dyneema|nylon|titanium|aluminum|aluminium|tensile|"
+        r"graphene|spider)\b",
         text, re.I,
     )
-    if _wiring.research and research_trigger:
-        await bus.publish("ui.open", {"panel": "research", "context": text})
-        await bus.publish("research.request", {"query": text, "session": session})
+    if _wiring.rnd_mode and rnd_trigger:
+        await bus.publish("ui.open", {"panel": "rnd", "context": text})
+        await bus.publish("rnd.request", {"query": text, "session": session})
         if memory:
             memory.add_message("user", text, session)
         return

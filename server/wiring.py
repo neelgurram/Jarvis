@@ -26,12 +26,14 @@ computer_control = None
 desktop_control = None
 research = None
 simulation = None
+code_lab = None
+rnd_mode = None
 
 
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
-        desktop_control, research, simulation
+        desktop_control, research, simulation, code_lab, rnd_mode
 
     import asyncio
 
@@ -101,11 +103,28 @@ async def startup(bus) -> None:
         log.exception("simulation engine failed to start")
 
     try:
+        from .code_lab import CodeLab
+
+        code_lab = CodeLab(memory, router, bus)
+    except Exception:
+        log.exception("code lab failed to start")
+
+    try:
         from .molecule_display import MoleculeDisplay
 
         MoleculeDisplay(memory, router, bus)
     except Exception:
         log.exception("molecule display failed to start")
+
+    try:
+        # R&D MODE — smart router over the engines above (research, simulation,
+        # code_lab, molecule_display). Constructed AFTER them so every dispatch
+        # target is already subscribed to its topic.
+        from .rnd_mode import RnDMode
+
+        rnd_mode = RnDMode(memory, router, bus)
+    except Exception:
+        log.exception("R&D mode failed to start")
 
     try:
         from .resource_monitor import ResourceMonitor
