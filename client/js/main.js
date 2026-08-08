@@ -16,10 +16,24 @@ import "./ui/console.js";
 /* ---------- display modes ---------- */
 // /hologram — the dedicated projection screen (second monitor): pure hologram
 // + gesture key + JARVIS's narration subtitles. Same bus, same voice.
-export const HOLO_DISPLAY = location.pathname.startsWith("/hologram");
+// /simulation — the dedicated SIMULATION screen: the stage runs the physics
+// scenario / manufacturing process, a slim header names the subject + material
+// and reports BUILDING / TESTING / COMPLETE, and JARVIS's narration lands as a
+// centred subtitle strip. Same bus, same voice, second monitor.
+export const SIM_DISPLAY = location.pathname.startsWith("/simulation");
+
+export const HOLO_DISPLAY = location.pathname.startsWith("/hologram") || SIM_DISPLAY;
 if (HOLO_DISPLAY) {
+  // The projection-screen class is the shared primitive: it centres the 3D
+  // working volume (stage/environment.js, the hologram + sim pedestals all read
+  // it) and strips the shell down to stage + subtitles. /simulation layers its
+  // own instrument placement on top via .sim-display.
   document.body.classList.add("holo-display");
   document.title = "J.A.R.V.I.S. — PROJECTION";
+}
+if (SIM_DISPLAY) {
+  document.body.classList.add("sim-display");
+  document.title = "J.A.R.V.I.S. — SIMULATION";
 }
 
 /* ---------- boot sequence (<2.5s, click to skip) ---------- */
@@ -95,7 +109,7 @@ for (const path of FEATURES) {
 }
 
 /* ---------- projection-screen auto-layout ---------- */
-if (HOLO_DISPLAY) {
+if (HOLO_DISPLAY && !SIM_DISPLAY) {
   // Open hologram controls + gesture key once their modules register
   // (dynamic imports land at their own pace).
   const want = new Set(["hologram", "gestures"]);
@@ -115,6 +129,156 @@ if (HOLO_DISPLAY) {
     if (!want.size) clearInterval(tryOpen);
   }, 700);
   setTimeout(() => clearInterval(tryOpen), 15000);
+}
+
+/* ---------- simulation screen: subject header + live status ---------- */
+// A slim holographic bar under the status bar. It answers the two questions a
+// watcher has — WHAT is being simulated, and WHERE is the run — from the bus
+// alone, so it is identical in every window that has this screen open.
+if (SIM_DISPLAY) {
+  const head = document.createElement("header");
+  head.id = "sim-head";
+  head.innerHTML = `
+    <div class="sh-side sh-left">
+      <span class="sh-tick"></span><span class="sh-eyebrow">SIMULATION</span>
+    </div>
+    <div class="sh-mid">
+      <div class="sh-subject" id="sh-subject">AWAITING SUBJECT</div>
+      <div class="sh-meta">
+        <span class="sh-mat" id="sh-material" hidden></span>
+        <span class="sh-label" id="sh-label" hidden></span>
+      </div>
+    </div>
+    <div class="sh-side sh-right">
+      <span class="sh-elapsed" id="sh-elapsed">T+00.0</span>
+      <span class="sh-state" id="sh-state" data-s="standby"><i></i><b>STANDBY</b></span>
+    </div>
+    <span class="sh-scan"></span>`;
+  document.body.appendChild(head);
+
+  const elSubject = head.querySelector("#sh-subject");
+  const elMaterial = head.querySelector("#sh-material");
+  const elLabel = head.querySelector("#sh-label");
+  const elState = head.querySelector("#sh-state");
+  const elElapsed = head.querySelector("#sh-elapsed");
+  const WORD = {
+    standby: "STANDBY", building: "BUILDING",
+    testing: "TESTING", complete: "COMPLETE",
+  };
+
+  let phase = "standby";
+  let startedAt = 0;
+  let heldFor = 0;
+
+  const clean = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+
+  function setPhase(next, { fail = false } = {}) {
+    const want = fail ? "fail" : next;
+    if (next === phase && elState.dataset.s === want) return;
+    phase = next;
+    if (next === "standby") { startedAt = 0; heldFor = 0; }
+    else if (next !== "complete" && !startedAt) startedAt = performance.now();
+    else if (next === "complete" && startedAt) {
+      heldFor = performance.now() - startedAt;
+      startedAt = 0;
+    }
+    elState.dataset.s = fail ? "fail" : next;
+    elState.querySelector("b").textContent =
+      fail ? "COMPLETE · FAIL" : WORD[next] || "STANDBY";
+  }
+
+  // simulation.subject is authoritative — once it names the run, later stage
+  // events (which only know their own material) must not overwrite it.
+  let subjectPinned = false;
+  function setSubject(v, pin) {
+    const t = clean(v);
+    if (!t || (subjectPinned && !pin)) return;
+    subjectPinned = subjectPinned || Boolean(pin);
+    elSubject.textContent = t.toUpperCase();
+    elSubject.title = t;
+  }
+  function setMeta(el, v, prefix) {
+    const t = clean(v);
+    el.hidden = !t;
+    if (t) el.textContent = (prefix || "") + t.toUpperCase();
+  }
+
+  setInterval(() => {
+    // The test rig only announces FAILURES on the bus (scenario.js is careful
+    // never to editorialise a pass), so read its public phase for the verdict:
+    // "hold" = the strand held, "snapped" = it broke.
+    const rig = window.Scenario?.phase;
+    if (phase === "testing" && (rig === "hold" || rig === "snapped")) {
+      setPhase("complete", { fail: rig === "snapped" });
+    }
+    const ms = startedAt ? performance.now() - startedAt : heldFor;
+    elElapsed.textContent = "T+" + (ms / 1000).toFixed(1).padStart(4, "0");
+  }, 100);
+
+  // WHAT is being simulated — published before any of the heavy work runs.
+  JBus.on("simulation.subject", (d) => {
+    d = d || {};
+    subjectPinned = false;
+    setSubject(d.subject, true);
+    setMeta(elMaterial, d.material_name, "MATERIAL · ");
+    setMeta(elLabel, "");
+    setPhase("building");
+  });
+  // Manufacturing line (dope -> spinneret -> bath -> draw -> wind).
+  JBus.on("sim.process", (d) => {
+    d = d || {};
+    setSubject(d.material);
+    setMeta(elMaterial, d.material, "MATERIAL · ");
+    setMeta(elLabel, d.label);
+    setPhase("building");
+  });
+  // Molecular assembly still counts as build work.
+  JBus.on("molsim.show", (d) => {
+    setMeta(elLabel, (d || {}).label);
+    if (phase === "standby" || phase === "complete") setPhase("building");
+  });
+  // The physics test rig — this is the TESTING phase.
+  JBus.on("sim.scenario", (d) => {
+    d = d || {};
+    setSubject(d.material_name || d.material);
+    setMeta(elMaterial, d.material_name || d.material, "MATERIAL · ");
+    setMeta(elLabel, d.label);
+    setPhase("testing");
+  });
+  // scenario.js emits sim.result locally the instant the strand fails.
+  JBus.on("sim.result", (d) => setPhase("complete", { fail: (d || {}).holds === false }));
+  JBus.on("simulation.result", (d) => {
+    d = d || {};
+    setPhase("complete", { fail: Boolean(d.refused || d.error) });
+    setSubject(d.target, true);
+  });
+  const idle = () => { subjectPinned = false; setPhase("standby"); };
+  JBus.on("sim.clear", idle);
+  JBus.on("sim.process.clear", idle);
+}
+
+/* ---------- pop this screen out of the main window ---------- */
+{
+  const chip = document.getElementById("sim-chip");
+  if (chip && SIM_DISPLAY) chip.remove();
+  else if (chip) {
+    chip.addEventListener("click", () =>
+      window.open("/simulation", "jarvis-sim",
+        "width=1440,height=900,menubar=no,toolbar=no"));
+    // Quietly light up while a simulation is live, so the affordance surfaces
+    // itself exactly when it is worth clicking.
+    let off = null;
+    const live = () => {
+      chip.classList.remove("dim");
+      chip.classList.add("ok");
+      clearTimeout(off);
+      off = setTimeout(() => {
+        chip.classList.remove("ok");
+        chip.classList.add("dim");
+      }, 45000);
+    };
+    for (const t of ["simulation.subject", "sim.scenario", "sim.process"]) JBus.on(t, live);
+  }
 }
 
 /* ---------- PWA service worker (Phase 24) ---------- */

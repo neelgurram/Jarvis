@@ -75,7 +75,7 @@ composer.addPass(new RenderPass(scene, camera));
 
 // (resolution, strength, radius, threshold)
 const bloom = new UnrealBloomPass(
-  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.46, 0.55, 0.70
+  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.40, 0.62, 0.85
 );
 composer.addPass(bloom);
 composer.addPass(new OutputPass());

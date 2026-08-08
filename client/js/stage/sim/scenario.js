@@ -29,12 +29,42 @@ import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
 import { Spring } from "../../core/spring.js";
 import { scene, camera, onFrame, lookTarget } from "../stage.js";
+import { setSentinel } from "../orb/orb.js";
 import * as HOLO from "../hologram/holo-material.js";
 
 /* ------------------------------------------- shared holo-material bridge ---
    holo-material.js owns the material family. Use its exports; degrade quietly
    if one is ever renamed so the sim never takes the whole stage down. */
 const holoTime = HOLO.holoTime || { value: 0 };
+
+/* The shared GLSL payload + helper library. Everything below is built ON these
+   so the sim lights and fades EXACTLY like the molecule / design projectors —
+   same fresnel curve, same projector scan, same depth falloff matched to
+   scene.fog. Local fallbacks exist only so a rename upstream degrades to a
+   near-identical look instead of a black screen. */
+const SHARED_VERT = HOLO.HOLO_VERT || /* glsl */ `
+varying vec3 vNormal; varying vec3 vViewDir; varying float vWorldY; varying float vDepth;
+void main() {
+  vNormal = normalize(normalMatrix * normal);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vViewDir = normalize(-mv.xyz);
+  vWorldY = (modelMatrix * vec4(position, 1.0)).y;
+  vDepth = -mv.z;
+  gl_Position = projectionMatrix * mv;
+}`;
+const SHARED_LIB = HOLO.HOLO_LIB || /* glsl */ `
+uniform vec2 uFade;
+float holoFresnel(vec3 n, vec3 v, float t) {
+  float f = 1.0 - abs(dot(normalize(n), normalize(v)));
+  return mix(f * f * (3.0 - 2.0 * f), pow(f, 4.0), t);
+}
+float holoScan(float y, float t, float d) {
+  float b = fract(y * 0.2 - t * 0.055);
+  return exp(-pow((b - 0.5) * 6.5, 2.0)) * 0.75
+       + (0.5 + 0.5 * sin(y * 34.0 - t * 0.7)) * 0.25 * (1.0 - smoothstep(6.0, 16.0, d));
+}
+float holoDepthFade(float d) { return 1.0 - smoothstep(uFade.x, uFade.y, d); }`;
+const SHARED_FADE = HOLO.HOLO_FADE || { value: new THREE.Vector2(15.0, 32.0) };
 
 function rimMaterial(hex) {
   if (typeof HOLO.holoRim === "function") {
@@ -66,6 +96,12 @@ function tagSprite(text, size = 0.15, color = "#1fa8c9") {
 
 /* ---------------------------------------------------------------- palette */
 const HOLO_DISPLAY = document.body.classList.contains("holo-display");
+/* Dedicated simulation projection screen (same pattern as /hologram). When the
+   body carries .sim-display the instrument cluster centres itself and the
+   chrome gets out of the way; CSS owns the exact placement via the stable
+   #sim-readout / #sim-controls ids below. */
+const SIM_DISPLAY = document.body.classList.contains("sim-display");
+const BIG_SCREEN = HOLO_DISPLAY || SIM_DISPLAY;
 const CYAN = new THREE.Color(0x4de8ff);
 const CYAN_LO = new THREE.Color(0x1fa8c9);
 const GREEN = new THREE.Color(0x58ffb1);
@@ -73,54 +109,66 @@ const AMBER = new THREE.Color(0xffb84d);
 const RED = new THREE.Color(0xff5d6c);
 
 /* ----------------------------------------------------------------- layout */
-const PEDESTAL = new THREE.Vector3(HOLO_DISPLAY ? 0 : 0.1, 0, 0.3);
-const ANCHOR_Y = 3.42;          // strand attach point (load-cell eye)
-const STRAND_SPAN = 1.72;       // on-screen strand length at rest
-const FIGURE_SCALE = 0.92;      // humanoid scale (1.56 tall in rig units)
-const LOOK_Y = 1.72;            // camera target — puts the rig on thirds
+const PEDESTAL = new THREE.Vector3(BIG_SCREEN ? 0 : 0.1, 0, 0.3);
+const ANCHOR_Y = 4.02;          // strand attach point (load-cell eye)
+const STRAND_SPAN = 1.80;       // on-screen strand length at rest
+/* Human canon: the figure is authored in HEAD UNITS so the proportions are
+   right by construction — 7.5 heads crown-to-sole, shoulders 1.35 heads below
+   the crown, crotch at 3.5, knee at 5.5. HEAD_U is the height of one head. */
+const HEAD_U = 0.205;
+const FIG_H = 7.5 * HEAD_U;     // crown -> sole (the person's actual height)
+const GRIP_TO_SOLE = 9.55 * HEAD_U; // hands overhead -> sole (hanging pose)
+// A dead-on front view of a symmetric body is the least readable angle there
+// is — turn the figure into a three-quarter view so the limbs separate and
+// the silhouette reads as a person instead of a spindle.
+const FIG_YAW = 0.48;
+const FIGURE_SCALE = 1.0;
+const LOOK_Y = 2.06;            // camera target — puts the rig on thirds
 
 /* =============================== CORE MATERIAL ============================
-   A readable translucent solid (depth-written, normal blended) with fresnel
-   rim, a soft key highlight and distance fog so far parts recede. The additive
-   glow lives in a separate rim shell from holo-material.js — never neon soup. */
-const CORE_VERT = /* glsl */ `
-varying vec3 vNormal;
-varying vec3 vView;
-varying float vWorldY;
-varying float vDepth;
-void main() {
-  vNormal = normalize(normalMatrix * normal);
-  vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  vView = normalize(-mv.xyz);
-  vWorldY = (modelMatrix * vec4(position, 1.0)).y;
-  vDepth = -mv.z;
-  gl_Position = projectionMatrix * mv;
-}
-`;
+   A readable translucent solid (depth-written, normal blended) that borrows
+   the SHARED fresnel curve, projector scan and fog-matched depth falloff from
+   holo-material.js, then adds a soft studio key + a cool plate bounce so a
+   limb has a light side and a dark side. That shading is what makes a capsule
+   read as an ARM instead of a glowing pill. The additive bloom lives in a
+   separate holoRim() shell — never neon soup.
+   Ends with the tonemapping/colorspace pair so MED/LOW (which draw straight to
+   the canvas, no composer) encode identically to HIGH. */
 const CORE_FRAG = /* glsl */ `
 uniform vec3 uColor;
 uniform float uTime;
 uniform float uAlpha;
 uniform float uFlash;
 uniform float uFill;
+uniform vec3 uKey;
 varying vec3 vNormal;
-varying vec3 vView;
+varying vec3 vViewDir;
 varying float vWorldY;
 varying float vDepth;
+${SHARED_LIB}
 void main() {
   vec3 N = normalize(vNormal);
-  vec3 V = normalize(vView);
-  float fres = pow(1.0 - abs(dot(N, V)), 2.4);
-  float key  = pow(max(dot(N, normalize(vec3(-0.35, 0.78, 0.52))), 0.0), 10.0);
-  float scan = smoothstep(0.0, 0.10, 0.10 - abs(fract(vWorldY * 0.55 - uTime * 0.13) - 0.5) * 0.2);
-  float fog  = clamp(1.0 - (vDepth - 5.0) / 9.5, 0.42, 1.0);
-  vec3 col = uColor * (uFill + fres * 1.30 + scan * 0.20)
-           + vec3(0.72, 0.94, 1.0) * (key * 0.42 + pow(fres, 4.0) * 0.55)
-           + vec3(1.0, 0.93, 0.82) * uFlash;
-  float a = clamp(uFill * 1.7 + fres * 0.60 + scan * 0.06 + uFlash * 0.8, 0.0, 1.0);
-  gl_FragColor = vec4(col * fog, a * uAlpha * fog);
+  vec3 V = normalize(vViewDir);
+  float ndv  = abs(dot(N, V));
+  float fres = holoFresnel(N, V, 0.30);
+  float core = ndv * ndv;                                  // denser facing us
+  float scan = holoScan(vWorldY, uTime, vDepth);
+  float key  = pow(max(dot(N, uKey), 0.0), 5.0);           // warm 3/4 key
+  float bnc  = pow(max(dot(N, vec3(0.20, -0.95, 0.24)), 0.0), 2.5); // plate uplight
+
+  vec3 col = uColor * (uFill + core * 0.30 + fres * 1.05 + scan * 0.20)
+           + vec3(0.76, 0.93, 1.00) * key * 0.50
+           + vec3(0.05, 0.30, 0.42) * bnc * 0.42
+           + vec3(1.00, 0.92, 0.80) * uFlash;
+
+  float a = uFill * 1.45 + core * 0.20 + fres * 0.42 + scan * 0.05 + uFlash * 0.7;
+  a *= holoDepthFade(vDepth);
+  gl_FragColor = vec4(col, clamp(a * uAlpha, 0.0, 1.0));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
+const KEY_DIR = new THREE.Vector3(-0.42, 0.74, 0.52).normalize();
 function coreMat(color, fill = 0.15) {
   return new THREE.ShaderMaterial({
     uniforms: {
@@ -129,8 +177,10 @@ function coreMat(color, fill = 0.15) {
       uAlpha: { value: 1 },
       uFlash: { value: 0 },
       uFill: { value: fill },
+      uKey: { value: KEY_DIR.clone() },
+      uFade: SHARED_FADE,
     },
-    vertexShader: CORE_VERT,
+    vertexShader: SHARED_VERT,
     fragmentShader: CORE_FRAG,
     transparent: true,
     blending: THREE.NormalBlending,
@@ -140,17 +190,24 @@ function coreMat(color, fill = 0.15) {
 }
 
 /* ============================== STRAND MATERIAL ===========================
-   Gradient along the tube (stress concentrates at the anchor), a travelling
-   shimmer that runs down from the fitting, and a strain-driven flash. */
+   Colour is lerped along the tube by the CALLER (real stress fraction), so the
+   shader only has to sell "this is a spun line under tension": a fibrous
+   micro-twist that fades out with distance, and a highlight that travels down
+   from the fitting FASTER and BRIGHTER the closer the line is to breaking.
+   Same shared fresnel + depth fade as everything else on the stage. */
 const STRAND_VERT = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vNormal;
-varying vec3 vView;
+varying vec3 vViewDir;
+varying float vWorldY;
+varying float vDepth;
 void main() {
   vUv = uv;
   vNormal = normalize(normalMatrix * normal);
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  vView = normalize(-mv.xyz);
+  vViewDir = normalize(-mv.xyz);
+  vWorldY = (modelMatrix * vec4(position, 1.0)).y;
+  vDepth = -mv.z;
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -163,17 +220,33 @@ uniform float uAlpha;
 uniform float uFlash;
 varying vec2 vUv;
 varying vec3 vNormal;
-varying vec3 vView;
+varying vec3 vViewDir;
+varying float vWorldY;
+varying float vDepth;
+${SHARED_LIB}
 void main() {
-  float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 1.7);
-  vec3 base = mix(uTop, uBot, smoothstep(0.0, 0.55, vUv.x));
-  float head = fract(uTime * 0.55);
-  float shim = exp(-pow((vUv.x - head) * 7.5, 2.0)) * uStress;
-  vec3 col = base * (0.52 + fres * 1.55)
-           + vec3(0.80, 0.96, 1.0) * shim * 0.95
-           + vec3(1.0) * uFlash;
-  float a = clamp(0.52 + fres * 0.50 + shim * 0.55 + uFlash, 0.0, 1.0) * uAlpha;
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewDir);
+  float fres = holoFresnel(N, V, 0.42);
+  vec3 base = mix(uTop, uBot, smoothstep(0.0, 0.62, vUv.x));
+
+  // spun-fibre micro twist; killed at distance so it never aliases into noise
+  float twist = 0.5 + 0.5 * sin(vUv.y * 18.85 + vUv.x * 128.0);
+  twist *= 1.0 - smoothstep(6.0, 14.0, vDepth);
+
+  // travelling tension highlight — wraps seamlessly, accelerates under load
+  float head = fract(uTime * (0.30 + uStress * 0.95));
+  float d = abs(fract(vUv.x - head + 0.5) - 0.5);
+  float shim = exp(-pow(d * 9.0, 2.0)) * (0.22 + uStress);
+
+  vec3 col = base * (0.44 + fres * 1.30 + twist * 0.11)
+           + vec3(0.82, 0.96, 1.00) * shim * 0.80
+           + vec3(1.00, 0.95, 0.88) * uFlash;
+  float a = clamp(0.56 + fres * 0.42 + shim * 0.36 + uFlash, 0.0, 1.0);
+  a *= uAlpha * holoDepthFade(vDepth);
   gl_FragColor = vec4(col, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 function strandMaterial(top, bot) {
@@ -185,6 +258,7 @@ function strandMaterial(top, bot) {
       uStress: { value: 0 },
       uAlpha: { value: 1 },
       uFlash: { value: 0 },
+      uFade: SHARED_FADE,
     },
     vertexShader: STRAND_VERT,
     fragmentShader: STRAND_FRAG,
@@ -281,6 +355,8 @@ const GLOW_TEX = radialTexture();
 const SPHERE_GEO = new THREE.SphereGeometry(1, 20, 14);
 const RING_GEO = new THREE.RingGeometry(0.9, 1, 72);
 const SHOCK_GEO = new THREE.RingGeometry(0.72, 1, 80);
+const FOOT_GEO = new THREE.BoxGeometry(1, 1, 1);
+const PLANE_GEO = new THREE.PlaneGeometry(1, 1);
 
 /* ------------------------------------------------------------ stage plumbing */
 const root = new THREE.Group();
@@ -288,7 +364,7 @@ root.position.copy(PEDESTAL);
 root.visible = false;
 scene.add(root);
 
-const matBody = coreMat(CYAN, 0.16);
+const matBody = coreMat(CYAN, 0.42);
 const matBodyRim = rimMaterial(0x4de8ff);
 const matRig = coreMat(CYAN_LO, 0.13);
 const matRigRim = rimMaterial(0x1fa8c9);
@@ -325,7 +401,7 @@ for (const [r, op] of [[1.62, 0.42], [1.34, 0.2], [1.08, 0.12]]) {
 }
 // soft contact glow that tracks the figure — the depth cue that sells the drop
 const contact = new THREE.Mesh(
-  new THREE.PlaneGeometry(1, 1),
+  PLANE_GEO,
   new THREE.MeshBasicMaterial({
     map: GLOW_TEX, color: 0x4de8ff, transparent: true, opacity: 0,
     blending: THREE.AdditiveBlending, depthWrite: false,
@@ -334,6 +410,21 @@ const contact = new THREE.Mesh(
 contact.rotation.x = -Math.PI / 2;
 contact.position.y = 0.02;
 floorGroup.add(contact);
+
+// Impact scar — after a failure the deck keeps a slow-fading mark so the shot
+// still reads seconds later (a film never cuts to an empty floor).
+const scar = new THREE.Mesh(
+  PLANE_GEO,
+  new THREE.MeshBasicMaterial({
+    map: GLOW_TEX, color: 0xff5d6c, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false,
+  })
+);
+scar.rotation.x = -Math.PI / 2;
+scar.position.y = 0.018;
+scar.scale.setScalar(1.5);
+floorGroup.add(scar);
+let scarT = 0;
 
 /* ---------------------------------------------------- height reference scale */
 const scaleGroup = new THREE.Group();
@@ -440,6 +531,18 @@ function rigPart(geo, x, y, z, opts = {}) {
   rigPart(EYE, 0, 0.038, 0, {});
   rigPart(new THREE.SphereGeometry(0.036, 16, 12), 0, 0.005, 0, { rim: false });
 }
+/* Soft contact glow where the strand meets the fitting — a real light source
+   in the shot. It reads as load being carried and gives the whole top of the
+   frame something to bloom against, which is what makes the rig feel lit
+   rather than pasted on. Its colour tracks the live stress fraction. */
+const anchorGlow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: GLOW_TEX, color: 0x4de8ff, transparent: true, opacity: 0.42,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+}));
+anchorGlow.position.set(0, ANCHOR_Y + 0.01, 0.01);
+anchorGlow.scale.setScalar(0.62);
+root.add(anchorGlow);
+
 // anchor status halo — green settle pulse / red failure flash live here
 const anchorHalo = new THREE.Mesh(SHOCK_GEO, new THREE.MeshBasicMaterial({
   color: 0x58ffb1, transparent: true, opacity: 0,
@@ -451,7 +554,15 @@ root.add(anchorHalo);
 
 /* =================================== FIGURE ===============================
    Rig: figure (origin = hands) -> rigArms | rigTorso -> rigLegs -> legL/legR.
-   Each group carries a damped lag spring so limbs trail the swing. */
+   Each group carries a damped lag spring so limbs trail the swing.
+
+   PROPORTIONS. Everything below is written in HEADS (h() converts to world), so
+   the canon is enforced by the numbers rather than by eye:
+     crown 0 · chin 1.0 · shoulder line 1.35 · nipple 2.0 · navel 3.0
+     crotch 3.5 · knee 5.5 · sole 7.5      shoulder breadth ~1.9 heads
+   The arms are overhead gripping the strand, so the origin (the grip) sits
+   ~3.40 heads ABOVE the shoulder line and the head hangs between the biceps —
+   exactly what a real hanging body does. */
 const figure = new THREE.Group();
 root.add(figure);
 const rigArms = new THREE.Group();
@@ -460,64 +571,80 @@ const rigLegs = new THREE.Group();
 const legL = new THREE.Group();
 const legR = new THREE.Group();
 figure.add(rigArms, rigTorso);
-rigTorso.position.y = -0.42;          // pivot at the shoulder line
+const h = (n) => n * HEAD_U;
+const SHOULDER_Y = h(-3.40);          // grip -> shoulder line
+const HIP_Y = h(-2.15);               // shoulder line -> crotch
+rigTorso.position.y = SHOULDER_Y;
 rigTorso.add(rigLegs);
-rigLegs.position.y = -0.44;           // pivot at the hips
+rigLegs.position.y = HIP_Y;
 rigLegs.add(legL, legR);
 
-function addCapsule(parent, ax, ay, bx, by, r, z = 0, rim = true) {
+/* A tapered limb: cone frustum + a joint sphere at each end. The taper is what
+   gives a wrist, an ankle and a calf; a constant-radius capsule reads as a
+   balloon animal. Geometry is authored once and shared by the rim shell. */
+function limb(parent, ax, ay, bx, by, rA, rB, z = 0, rim = true) {
   const dx = bx - ax, dy = by - ay;
-  const L = Math.hypot(dx, dy);
-  const geo = new THREE.CapsuleGeometry(r, Math.max(0.002, L - 2 * r), 6, 16);
+  const L = Math.max(1e-4, Math.hypot(dx, dy));
+  // rotation.z = atan2(-dx, dy) maps the cylinder's local +Y (its "top", i.e.
+  // radiusTop) onto the A->B direction, so the TOP lands at B. Hence the swap:
+  // radiusTop = rB, radiusBottom = rA. Get this backwards and every limb tapers
+  // the wrong way — ankles at the knee, shoulders at the waist.
+  const geo = new THREE.CylinderGeometry(rB, rA, L, 14, 1, false);
   const m = new THREE.Mesh(geo, matBody);
   m.position.set((ax + bx) / 2, (ay + by) / 2, z);
   m.rotation.z = Math.atan2(-dx, dy);
-  if (rim) { const s = new THREE.Mesh(geo, matBodyRim); s.scale.setScalar(1.06); m.add(s); }
+  if (rim) { const s = new THREE.Mesh(geo, matBodyRim); s.scale.set(1.07, 1.0, 1.07); m.add(s); }
   parent.add(m);
   return m;
 }
-function addBall(parent, x, y, z, rx, ry = rx, rz = rx) {
+function addBall(parent, x, y, z, rx, ry = rx, rz = rx, rim = false) {
   const m = new THREE.Mesh(SPHERE_GEO, matBody);
   m.scale.set(rx, ry, rz);
   m.position.set(x, y, z);
+  if (rim) { const s = new THREE.Mesh(SPHERE_GEO, matBodyRim); s.scale.setScalar(1.07); m.add(s); }
   parent.add(m);
   return m;
 }
+/** A joint: sphere at (x,y) sized r — smooths the seam between two frustums. */
+function joint(parent, x, y, r, z = 0) { return addBall(parent, x, y, z, r); }
+
 {
-  // hands / grip on the strand
-  addBall(rigArms, 0, -0.030, 0, 0.055, 0.045, 0.050);
-  // arms: hands -> elbow -> shoulder (joint balls at the elbows)
+  /* ---- arms: grip -> wrist -> elbow -> shoulder (rigArms local, grip at 0) */
   for (const s of [-1, 1]) {
-    addCapsule(rigArms, s * 0.028, -0.055, s * 0.105, -0.245, 0.040);
-    addBall(rigArms, s * 0.105, -0.245, 0, 0.047);
-    addCapsule(rigArms, s * 0.105, -0.245, s * 0.152, -0.415, 0.046);
+    const gx = s * h(0.16), wx = s * h(0.18), ex = s * h(0.44), sx = s * h(0.80);
+    // fist wrapped on the strand
+    addBall(rigArms, gx, h(-0.24), 0, h(0.21), h(0.26), h(0.20), true);
+    joint(rigArms, wx, h(-0.62), h(0.145));                     // wrist (narrow)
+    limb(rigArms, wx, h(-0.62), ex, h(-1.95), h(0.145), h(0.185)); // forearm
+    joint(rigArms, ex, h(-1.95), h(0.195));                     // elbow
+    limb(rigArms, ex, h(-1.95), sx, h(-3.40), h(0.185), h(0.235)); // biceps
   }
-  // head + neck (torso-local: shoulders at 0)
-  addCapsule(rigTorso, 0, 0.02, 0, -0.03, 0.038, 0, false);
-  const head = addBall(rigTorso, 0, 0.118, 0.012, 0.083, 0.098, 0.086);
-  const headRim = new THREE.Mesh(SPHERE_GEO, matBodyRim);
-  headRim.scale.setScalar(1.07);
-  head.add(headRim);
-  // shoulder girdle + tapered torso + pelvis
-  addBall(rigTorso, 0, 0.0, 0, 0.152, 0.075, 0.105);
-  {
-    const geo = new THREE.CylinderGeometry(0.128, 0.098, 0.42, 22, 1);
-    const m = new THREE.Mesh(geo, matBody);
-    m.position.y = -0.22;
-    const rim = new THREE.Mesh(geo, matBodyRim);
-    rim.scale.setScalar(1.05);
-    m.add(rim);
-    rigTorso.add(m);
-  }
-  addBall(rigTorso, 0, -0.44, 0, 0.112, 0.088, 0.100);
-  // legs (leg-group local: hip at 0)
+
+  /* ---- head + neck (rigTorso local: shoulder line at y = 0) */
+  limb(rigTorso, 0, h(0.55), 0, h(0.08), h(0.155), h(0.20), 0, false);   // neck
+  addBall(rigTorso, 0, h(0.85), h(0.03), h(0.355), h(0.50), h(0.40), true); // head
+  // jaw/brow massing — a hint of a face so the silhouette isn't an egg
+  addBall(rigTorso, 0, h(0.66), h(0.12), h(0.24), h(0.20), h(0.26));
+
+  /* ---- shoulder girdle, tapered torso, pelvis */
+  addBall(rigTorso, 0, 0, 0, h(0.82), h(0.26), h(0.40), true);           // clavicles
+  limb(rigTorso, 0, h(-0.05), 0, h(-1.30), h(0.62), h(0.44), 0, true);   // ribcage -> waist
+  limb(rigTorso, 0, h(-1.30), 0, h(-2.05), h(0.44), h(0.56), 0, true);   // waist -> hips
+  addBall(rigTorso, 0, h(-2.10), 0, h(0.58), h(0.34), h(0.42), true);    // pelvis
+
+  /* ---- legs (leg-group local: hip at 0) */
   for (const [g, s] of [[legL, -1], [legR, 1]]) {
-    addCapsule(g, s * 0.052, -0.01, s * 0.060, -0.340, 0.056);
-    addBall(g, s * 0.060, -0.340, 0, 0.050);
-    addCapsule(g, s * 0.060, -0.340, s * 0.066, -0.630, 0.043);
-    addBall(g, s * 0.066, -0.630, 0, 0.042, 0.038, 0.042);
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.042, 0.150), matBody);
-    foot.position.set(s * 0.066, -0.665, 0.040);
+    // legs splay slightly toward the ankles so the two limbs stay separable
+    // in silhouette instead of fusing into one tapered mass
+    const hx = s * h(0.32), kx = s * h(0.40), ax = s * h(0.46);
+    joint(g, hx, h(-0.10), h(0.32));
+    limb(g, hx, h(-0.10), kx, h(-2.00), h(0.32), h(0.235));   // thigh
+    joint(g, kx, h(-2.00), h(0.245));                          // knee
+    limb(g, kx, h(-2.00), ax, h(-3.82), h(0.255), h(0.135));   // calf -> ankle
+    joint(g, ax, h(-3.82), h(0.14));                           // ankle (narrow)
+    const foot = new THREE.Mesh(FOOT_GEO, matBody);
+    foot.scale.set(h(0.28), h(0.17), h(0.60));
+    foot.position.set(ax, h(-3.92), h(0.20));
     g.add(foot);
   }
 }
@@ -532,13 +659,14 @@ for (let i = 0; i < GHOSTS; i++) {
     blending: THREE.AdditiveBlending, depthWrite: false,
   });
   const g = new THREE.Group();
+  // a soft 3-mass abstraction of the figure above, at the same head-unit stops
   const head = new THREE.Mesh(SPHERE_GEO, mat);
-  head.scale.set(0.085, 0.10, 0.088);
-  head.position.y = -0.30;
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.115, 0.30, 4, 12), mat);
-  torso.position.y = -0.64;
-  const legs = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.52, 4, 12), mat);
-  legs.position.y = -1.20;
+  head.scale.set(h(0.36), h(0.50), h(0.40));
+  head.position.y = h(-2.55);
+  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(h(0.55), h(1.9), 4, 12), mat);
+  torso.position.y = h(-4.45);
+  const legs = new THREE.Mesh(new THREE.CapsuleGeometry(h(0.30), h(3.3), 4, 12), mat);
+  legs.position.y = h(-7.55);
   g.add(head, torso, legs);
   g.scale.setScalar(FIGURE_SCALE);
   g.visible = false;
@@ -574,16 +702,18 @@ const ropeBot = makeRope(12, STRAND_SPAN * 0.46, ropeBotMat);
 root.add(ropeTop.tube.mesh, ropeBot.tube.mesh);
 ropeTop.tube.mesh.visible = ropeBot.tube.mesh.visible = false;
 
-const _rv = new THREE.Vector3(), _rd = new THREE.Vector3();
-function seedRope(rope, from, dir, kick) {
+const _rv = new THREE.Vector3(), _rd = new THREE.Vector3(), _rk = new THREE.Vector3();
+/** Lay the rope out along `lay` from `from`, then load a whip velocity along
+ *  `kickDir` that grows toward the free end (that's what makes it crack). */
+function seedRope(rope, from, lay, kickDir, kick) {
   for (let i = 0; i < rope.n; i++) {
-    rope.p[i].copy(from).addScaledVector(dir, rope.seg * i);
-    const k = Math.pow(i / (rope.n - 1), 2) * kick;
-    rope.q[i].copy(rope.p[i]).addScaledVector(_rd, -k);
+    rope.p[i].copy(from).addScaledVector(lay, rope.seg * i);
+    const k = Math.pow(i / (rope.n - 1), 1.7) * kick;
+    rope.q[i].copy(rope.p[i]).addScaledVector(kickDir, -k);
   }
 }
 function stepRope(rope, dt, pin, g) {
-  const damp = 0.985;
+  const damp = 0.986;
   for (let i = 0; i < rope.n; i++) {
     if (i === 0) { rope.p[0].copy(pin); rope.q[0].copy(pin); continue; }
     _rv.copy(rope.p[i]).sub(rope.q[i]).multiplyScalar(damp);
@@ -596,9 +726,9 @@ function stepRope(rope, dt, pin, g) {
       const a = rope.p[i], b = rope.p[i + 1];
       _rv.copy(b).sub(a);
       const d = Math.max(1e-5, _rv.length());
-      _rv.multiplyScalar((d - rope.seg) / d * (i === 0 ? 1 : 0.5));
+      _rv.multiplyScalar(((d - rope.seg) / d) * (i === 0 ? 1 : 0.5));
       if (i !== 0) a.add(_rv);
-      b.sub(i === 0 ? _rv : _rv);
+      b.sub(_rv);
     }
     rope.p[0].copy(pin);
   }
@@ -652,11 +782,13 @@ let snapAngle = null;
 let fallV = new THREE.Vector3();
 let fallP = new THREE.Vector3();
 let tumble = 0, tumbleV = 0;
+let slowmo = 1;                  // time dilation through the break beat
 let flash = 0, sparkT = 0, shockT = 0, debrisT = 0;
-let haloT = 0, haloColorPass = true;
+let haloT = 0, haloColorPass = true, shockFlat = false;
 let arrestT = 0;
 let _lastSign = 0;
 let impacted = false;
+let holdPulsed = false;
 
 const _v = new THREE.Vector3();
 const _hands = new THREE.Vector3();
@@ -750,7 +882,11 @@ function show(payload) {
   flash = 0;
   curTension = 0;
   tumble = 0; tumbleV = 0;
+  slowmo = 1;
+  scarT = 0;
   impacted = false;
+  holdPulsed = false;
+  shockFlat = false;
   _lastSign = 0;
   arrestT = 0;
   strandTube.mesh.visible = true;
@@ -785,11 +921,12 @@ function show(payload) {
   appear.snap(0); appear.target = 1;
   lookY.snap(lookTarget.y);
   lookY.target = LOOK_Y;
+  // the orb steps aside — the test rig owns the pedestal, with breathing room
+  try { setSentinel(true); } catch { /* orb optional */ }
 
   buildScale();
   ensureControls();
   updateReadouts(true);
-  window.toast?.("info", `Running simulation — ${data.material_name}`);
   JBus.emitLocal("sim.rendered", {
     type: mode, material: data.material_name, holds: data.holds,
     peak_tension_N: data.peak_tension_N, break_force_N: data.break_force_N,
@@ -815,6 +952,7 @@ function clear() {
   root.visible = false;
   hideControls();
   lookTarget.set(0, 1.15, 0);
+  try { setSentinel(false); } catch { /* orb optional */ }
 }
 function replay() { if (data) show(data); }
 
@@ -854,7 +992,7 @@ function stepSwing(dt) {
   curTension = tensionAt(Math.abs(theta));
   if (Math.sign(theta) !== _lastSign && _lastSign !== 0) {
     loops++;
-    if (data.holds && loops >= 5) phase = "hold";
+    if (data.holds && loops >= 3) phase = "hold";
   }
   _lastSign = Math.sign(theta) || _lastSign;
 }
@@ -904,18 +1042,22 @@ function settleHold(dt) {
 }
 
 function stepFall(dt) {
-  fallV.y -= data.gravity * 0.34 * dt;
+  fallV.y -= data.gravity * 0.22 * dt;
+  fallV.x *= Math.max(0, 1 - dt * 1.1);        // air drag — it arcs, not flies
   fallP.addScaledVector(fallV, dt);
   tumble += tumbleV * dt;
-  const feet = fallP.y - 1.56 * FIGURE_SCALE * appear.value * 0.86;
+  const feet = fallP.y - GRIP_TO_SOLE * FIGURE_SCALE * appear.value;
   if (!impacted && feet <= 0.02) {
     impacted = true;
-    burst(fallP.x, 0.06, 0.55, 0xff9d8a);
+    burst(fallP.x, 0.06, 0.55, 0xff9d8a, 1, 0);   // ground impact sprays sideways
     shockT = 1;
+    shock.scale.setScalar(0.06);
     shock.position.set(fallP.x, 0.05, 0);
     shock.rotation.set(-Math.PI / 2, 0, 0);
+    shockFlat = true;
     bodyAlpha.target = 0;
-    window.toast?.("warn", "IMPACT — load not arrested.");
+    scar.position.x = fallP.x;
+    scarT = 1;
   }
   if (fallP.y < -1.6) playing = false;
 }
@@ -926,16 +1068,24 @@ function pulseAnchor(pass) {
   anchorHalo.material.color.set(pass ? 0x58ffb1 : 0xff5d6c);
 }
 
-function burst(x, y, power, colorHex) {
+/** Debris burst. `ax,ay` is the LINE AXIS at the break: most of the shrapnel
+ *  flies along it (that is how a parted rope actually throws material), with a
+ *  smaller radial spray. Seeded once, integrated allocation-free after that. */
+function burst(x, y, power, colorHex, ax = 0, ay = 1) {
   debrisT = 1;
   debris.material.color.setHex(colorHex);
+  const px = -ay, py = ax;                 // perpendicular to the line
   for (let i = 0; i < NP; i++) {
-    partPos[i * 3] = x;
-    partPos[i * 3 + 1] = y;
+    partPos[i * 3] = x + (Math.random() - 0.5) * 0.03;
+    partPos[i * 3 + 1] = y + (Math.random() - 0.5) * 0.03;
     partPos[i * 3 + 2] = (Math.random() - 0.5) * 0.05;
-    const a = Math.random() * Math.PI * 2;
-    const sp = (0.35 + Math.random() * 1.15) * power;
-    partVel[i].set(Math.cos(a) * sp, Math.abs(Math.sin(a)) * sp * 1.25, (Math.random() - 0.5) * sp * 0.5);
+    const along = (Math.random() < 0.5 ? -1 : 1) * (0.5 + Math.random()) * power * 1.5;
+    const side = (Math.random() - 0.5) * power * 0.9;
+    partVel[i].set(
+      ax * along + px * side,
+      ay * along + py * side + Math.random() * power * 0.55,
+      (Math.random() - 0.5) * power * 0.4
+    );
   }
   partGeo.attributes.position.needsUpdate = true;
 }
@@ -957,28 +1107,33 @@ function doSnap() {
   flash = 1;
   shock.position.set(bx, by, 0.02);
   shock.scale.setScalar(0.06);
+  shockFlat = false;
   shockT = 1;
-  burst(bx, by, 1.0, 0xffd9a0);
-  pulseAnchor(false);
 
-  // whipping halves
+  // whipping halves — the upper half recoils UP toward the anchor, the lower
+  // half snaps down past the figure. Both crack hardest at the free end.
   _rd.set(_hands.x - anchorLocal.x, _hands.y - anchorLocal.y, 0).normalize();
+  burst(bx, by, 1.0, 0xffd9a0, _rd.x, _rd.y);   // shrapnel throws along the line
+  pulseAnchor(false);
   ropeTop.tube.mesh.visible = ropeBot.tube.mesh.visible = true;
-  seedRope(ropeTop, anchorLocal, _rd, 0.42);
+  _rk.set(-_rd.x * 0.7, -_rd.y * 0.7 + 0.55, 0).normalize();
+  seedRope(ropeTop, anchorLocal, _rd, _rk, 0.30);
+  _rk.set(_rd.x * 0.5, _rd.y * 0.5 - 0.5, 0).normalize();
   _rd.set(-_rd.x, -_rd.y, 0);
-  seedRope(ropeBot, _hands, _rd, 0.30);
+  seedRope(ropeBot, _hands, _rd, _rk, 0.24);
 
   // launch the figure on a parabolic fall from its current state
   fallP.copy(figure.position);
   if (mode === "swing") {
     const L = STRAND_SPAN * appear.value;
     const speedTang = omega * L;
-    fallV.set(Math.cos(theta) * speedTang, Math.sin(theta) * speedTang, 0);
-    tumbleV = -omega * 1.35 - Math.sign(omega || 1) * 1.6;
+    fallV.set(Math.cos(theta) * speedTang * 0.34, Math.sin(theta) * speedTang * 0.34, 0);
+    tumbleV = -omega * 0.85 - Math.sign(omega || 1) * 1.2;
   } else {
     fallV.set(0, -0.5, 0);
     tumbleV = 1.9;
   }
+  slowmo = 0.16;
   window.toast?.("warn", "STRAND SNAPPED — structure failed under load.");
   JBus.emitLocal("sim.result", {
     material: data.material_name, holds: false, verdict: "FAILURE",
@@ -1012,7 +1167,6 @@ function layoutStrand(hands, restLen, frac) {
     const w = Math.sin(u * Math.PI);
     ctrl[i].copy(anchorLocal).addScaledVector(_v, chord * u).addScaledVector(_sag, w);
   }
-  strandCurve.updateArcLengths?.();
   for (let i = 0; i <= SEG; i++) strandCurve.getPoint(i / SEG, strandPts[i]);
 
   const r0 = strandRadius();
@@ -1029,12 +1183,15 @@ onFrame((dt, t) => {
   lookY.update(dt);
   lookTarget.set(PEDESTAL.x * 0.5, lookY.value, 0);
 
-  const sdt = Math.min(0.05, dt) * speed;
+  // Ease time back to real speed after the snap — the break gets a beat of
+  // slow motion so the whip, the flash and the tumble are all readable.
+  if (slowmo < 1) slowmo = Math.min(1, slowmo + dt * 0.55);
+  const sdt = Math.min(0.05, dt) * speed * slowmo;
 
   if (playing && data) {
     if (mode === "swing" && phase === "swing") stepSwing(sdt);
     else if (mode === "swing" && phase === "hold") {
-      if (loops >= 5 && haloT <= 0 && Math.abs(omega) < 0.4) pulseAnchor(true);
+      if (!holdPulsed && Math.abs(omega) < 0.55) { holdPulsed = true; pulseAnchor(true); }
       settleHold(sdt);
     } else if (mode === "drop" && (phase === "dropfall" || phase === "arrest")) stepDrop(sdt);
     else if (mode === "drop" && phase === "hold") settleHold(sdt);
@@ -1051,7 +1208,6 @@ onFrame((dt, t) => {
     figure.position.copy(fallP);
     figure.rotation.z = tumble;
   } else if (mode === "drop") {
-    handsAt(0, dispLen - DROP_SLACK * s - fallP.y * -1, _hands);
     _hands.set(anchorLocal.x, anchorLocal.y - dispLen + DROP_SLACK * s + fallP.y, 0);
     figure.position.copy(_hands);
     figure.rotation.z = 0;
@@ -1069,6 +1225,7 @@ onFrame((dt, t) => {
     layoutStrand(_hands, dispLen, frac);
   }
   figure.scale.setScalar(FIGURE_SCALE * s);
+  figure.rotation.y = FIG_YAW + Math.sin(t * 0.37) * 0.07;   // slow idle drift
 
   /* ---- secondary motion: limbs trail the swing, body breathes ---- */
   if (phase === "snapped") {
@@ -1088,8 +1245,12 @@ onFrame((dt, t) => {
   rigArms.rotation.z = lagArms.value;
   const breath = 1 + Math.sin(t * 1.15) * 0.012;
   rigTorso.scale.set(1, breath, 1);
-  legL.rotation.z = 0.055 + Math.sin(t * 0.8) * 0.03 + lagLegs.value * 0.16;
-  legR.rotation.z = -0.075 + Math.sin(t * 0.8 + 2.2) * 0.03 - lagLegs.value * 0.12;
+  // asymmetric legs — one hangs straight, one drifts forward. Symmetry is what
+  // makes a rig look like a puppet; this is what makes it look alive.
+  legL.rotation.z = 0.105 + Math.sin(t * 0.8) * 0.035 + lagLegs.value * 0.18;
+  legR.rotation.z = -0.135 + Math.sin(t * 0.8 + 2.2) * 0.03 - lagLegs.value * 0.12;
+  legL.rotation.x = 0.14 + Math.sin(t * 0.62) * 0.05;
+  legR.rotation.x = -0.09 + Math.sin(t * 0.62 + 1.7) * 0.04;
   matBody.uniforms.uAlpha.value = bodyAlpha.value;
   matBodyRim.uniforms
     ? (matBodyRim.uniforms.uBoost.value = flash * 0.9)
@@ -1105,17 +1266,18 @@ onFrame((dt, t) => {
     : Math.min(1, Math.abs(omega) * 0.34);
   for (let i = 0; i < GHOSTS; i++) {
     const g = ghosts[i];
-    const h = hist[(histI - (i + 1) * 4 + HIST * 2) % HIST];
-    const op = spd * 0.24 * (1 - i / GHOSTS) * bodyAlpha.value;
+    const h = hist[(histI - (i + 1) * 3 + HIST * 2) % HIST];
+    const op = spd * 0.13 * (1 - i / GHOSTS) * bodyAlpha.value;
     g.mat.opacity = op;
     g.group.visible = op > 0.006;
     g.group.position.set(h.x, h.y, 0);
     g.group.rotation.z = h.r;
+    g.group.rotation.y = FIG_YAW;
     g.group.scale.setScalar(FIGURE_SCALE * s);
   }
 
   /* ---- contact glow on the deck ---- */
-  const hgt = Math.max(0.05, figure.position.y - 1.2 * FIGURE_SCALE);
+  const hgt = Math.max(0.05, figure.position.y - GRIP_TO_SOLE * FIGURE_SCALE);
   contact.position.x = figure.position.x;
   contact.scale.setScalar(THREE.MathUtils.clamp(1.5 + hgt * 0.55, 1.2, 3.2));
   contact.material.opacity = THREE.MathUtils.clamp(0.30 - hgt * 0.055, 0.03, 0.30) * s * bodyAlpha.value;
@@ -1129,6 +1291,13 @@ onFrame((dt, t) => {
   strandMat.uniforms.uAlpha.value = s;
   strandMat.uniforms.uFlash.value = Math.max(0,
     (frac - 0.86) / 0.14 * (0.18 + 0.14 * Math.sin(t * 14)));
+
+  /* ---- the fitting glows with the load it is carrying ---- */
+  anchorGlow.material.color.copy(_col);
+  anchorGlow.material.opacity = (0.20 + frac * 0.42 + flash * 0.5) * s *
+    (phase === "snapped" ? 0.35 : 1);
+  anchorGlow.scale.setScalar((0.50 + frac * 0.34 + flash * 0.7) * s);
+  anchorGlow.position.y = ANCHOR_Y * (0.7 + 0.3 * s);
 
   /* ---- whipping halves after the break ---- */
   if (phase === "snapped") {
@@ -1155,7 +1324,7 @@ onFrame((dt, t) => {
     const k = 1 - shockT;
     shock.scale.setScalar(0.06 + k * k * 1.9);
     shock.material.opacity = shockT * shockT * 0.85;
-    if (shock.rotation.x === 0) shock.quaternion.copy(camera.quaternion);
+    if (!shockFlat) shock.quaternion.copy(camera.quaternion);
   } else shock.material.opacity = 0;
 
   if (debrisT > 0) {
@@ -1179,13 +1348,18 @@ onFrame((dt, t) => {
     anchorHalo.material.opacity = haloT * haloT * 0.9;
   } else anchorHalo.material.opacity = 0;
 
+  if (scarT > 0) {
+    scarT = Math.max(0, scarT - dt * 0.16);
+    scar.material.opacity = scarT * scarT * 0.55;
+    scar.scale.setScalar(1.5 + (1 - scarT) * 0.9);
+  } else scar.material.opacity = 0;
+
   if (flash > 0) flash = Math.max(0, flash - dt * 1.7);
   matBody.uniforms.uFlash.value = flash * 0.5;
   matRig.uniforms.uFlash.value = flash * 0.35;
 
   scaleGroup.scale.setScalar(s);
   anchorGroup.scale.setScalar(s);
-  anchorGroup.position.y = ANCHOR_Y * (0.7 + 0.3 * s);
 
   updateReadouts(false);
 });
@@ -1199,8 +1373,13 @@ if (!styleEl) {
   styleEl = document.createElement("style");
   styleEl.id = "simscn-style";
   styleEl.textContent = `
+    /* The instrument cluster lives on a RIGHT RAIL of fixed width. The 3D rig
+       is composed on the pedestal (screen centre-left), so the rail never
+       crosses the figure or the strand. --sim-rail-w is the single knob the
+       .sim-display stylesheet needs to reflow it. */
     .simscn-panel {
-      position: absolute; top: 66px; right: 16px; width: 246px; z-index: 42;
+      position: absolute; top: 118px; right: 16px;
+      width: var(--sim-rail-w, 246px); max-width: 26vw; z-index: 42;
       pointer-events: none; font-family: var(--f-mono, monospace);
       color: var(--cyan-200, #bff4ff);
       padding: 12px 13px 11px; border-radius: 10px;
@@ -1210,7 +1389,7 @@ if (!styleEl) {
       box-shadow: inset 0 1px 0 rgba(191,244,255,.10), 0 20px 50px -24px #000;
       opacity: 0; transform: translateY(-8px);
       transition: opacity .3s var(--ease-holo, ease), transform .3s var(--ease-holo, ease);
-      font-variant-numeric: tabular-nums;
+      font-variant-numeric: tabular-nums; font-feature-settings: "tnum" 1;
     }
     .simscn-panel.on { opacity: 1; transform: none; }
     .simscn-panel.holo { top: 16px; right: 16px; }
@@ -1239,6 +1418,12 @@ if (!styleEl) {
       text-shadow: 0 0 14px var(--a-glow, #4de8ff); letter-spacing: 0.5px; }
     .simscn-read .u { font-size: 9.5px; letter-spacing: 3px; color: var(--cyan-300, #7cebff); margin-top: 3px; }
     .simscn-read .c { font-size: 8px; letter-spacing: 2.6px; color: var(--text-dim, #7fb4c9); margin-top: 5px; }
+    .simscn-legend { display: flex; justify-content: center; gap: 14px; margin: -2px 0 8px;
+      font-size: 7.5px; letter-spacing: 1.8px; color: var(--text-dim, #7fb4c9); }
+    .simscn-legend span { display: inline-flex; align-items: center; gap: 4px; }
+    .simscn-legend i { width: 7px; height: 2px; border-radius: 1px; }
+    .simscn-legend i.pk { background: var(--amber, #ffb84d); }
+    .simscn-legend i.lim { background: var(--red, #ff5d6c); box-shadow: 0 0 5px var(--red, #ff5d6c); }
     .simscn-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin: 4px 0 9px; }
     .simscn-grid > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
     .simscn-grid span { font-size: 8px; letter-spacing: 2px; color: var(--text-dim, #7fb4c9); }
@@ -1248,7 +1433,8 @@ if (!styleEl) {
     .simscn-badge { text-align: center; font-size: 12.5px; letter-spacing: 3.4px;
       padding: 8px 0 7px; border-radius: 6px; border: 1px solid transparent;
       transition: background .3s var(--ease-holo, ease), color .3s, box-shadow .3s; }
-    .simscn-badge .sub { display: block; font-size: 8px; letter-spacing: 2px; opacity: .72; margin-top: 3px; }
+    .simscn-badge .sub { display: block; font-size: 8px; letter-spacing: 2px; opacity: .95; margin-top: 4px; }
+    .simscn-badge.pass .sub, .simscn-badge.fail .sub { font-weight: 700; }
     .simscn-badge.run { color: var(--cyan-300, #7cebff); background: rgba(77,232,255,.07);
       border-color: rgba(77,232,255,.28); }
     .simscn-badge.pass { color: #03231a; background: var(--green, #58ffb1);
@@ -1311,7 +1497,10 @@ function setText(el, txt) {
 function ensureControls() {
   if (!panel) {
     panel = document.createElement("div");
-    panel.className = "simscn-panel" + (HOLO_DISPLAY ? " holo" : "");
+    // STABLE HOOKS — #sim-readout / .sim-readout are the contract for the
+    // .sim-display screen's CSS. Never rename these; restyle them.
+    panel.id = "sim-readout";
+    panel.className = "simscn-panel sim-readout" + (BIG_SCREEN ? " holo" : "");
     panel.innerHTML = `
       <div class="simscn-hd">
         <span class="t" id="simscn-title">STRUCTURAL TEST</span>
@@ -1331,6 +1520,9 @@ function ensureControls() {
           <span class="u" id="simscn-unit">N</span>
           <span class="c">LIVE TENSION</span>
         </div>
+      </div>
+      <div class="simscn-legend">
+        <span><i class="pk"></i>PEAK</span><span><i class="lim"></i>REDLINE</span>
       </div>
       <div class="simscn-grid">
         <div><span>PEAK</span><b id="simscn-peak">—</b></div>
@@ -1357,7 +1549,8 @@ function ensureControls() {
 
   if (!strip) {
     strip = document.createElement("div");
-    strip.className = "simscn-strip" + (HOLO_DISPLAY ? " holo" : "");
+    strip.id = "sim-controls";
+    strip.className = "simscn-strip sim-controls" + (BIG_SCREEN ? " holo" : "");
     strip.innerHTML = `
       <span class="lbl" id="simscn-slabel">SIMULATION</span>
       <button id="simscn-replay">REPLAY</button>
@@ -1432,12 +1625,12 @@ function updateReadouts(full) {
   if (elArc) {
     elArc.setAttribute("stroke-dashoffset", (G_LEN * (1 - g)).toFixed(2));
     stressColor(g, _col);
-    elArc.setAttribute("stroke", "#" + _col.getHexString());
+    elArc.style.stroke = "#" + _col.getHexString();
   }
   const [nv, nu] = splitN(curTension);
   setText(elVal, nv);
   setText(elUnit, nu);
-  if (elLoad) elLoad.classList.toggle("hot", frac > 0.85);
+  if (elSF) elSF.classList.toggle("hot", Number.isFinite(data.safety_factor) && data.safety_factor < 1);
 
   const want = phase === "snapped" ? "fail" : phase === "hold" ? "pass" : "run";
   if (elBadge && elBadge.dataset.v !== want) {
@@ -1456,4 +1649,8 @@ window.Scenario = {
   show, clear, replay,
   get phase() { return phase; },
   get tension() { return curTension; },
+  get visible() { return root.visible; },
+  get playing() { return playing; },
+  get theta() { return theta; },
+  get appear() { return appear.value; },
 };

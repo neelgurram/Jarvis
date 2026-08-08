@@ -25,6 +25,7 @@ import { JBus } from "../../core/bus.js";
 import { Spring } from "../../core/spring.js";
 import { scene, camera, onFrame, raycast, lookTarget } from "../stage.js";
 import { holoTime } from "./holo-material.js";
+import { setSentinel } from "../orb/orb.js";
 
 /* ---------- element table (CPK-ish colors + covalent radii, angstrom) ------
    Colors are blended toward the holographic cyan at render time so the whole
@@ -130,9 +131,10 @@ void main() {
   // barely-there interior scan keeps it a projection, not a plastic toy
   float scan = (0.5 + 0.5 * sin(vWorldPos.y * 22.0 - uTime * 1.4)) * 0.05;
 
-  vec3 body  = uColor * (0.17 + diff * 0.74 + fill * 0.20 + scan);
-  vec3 rim   = mix(uColor, RIM_TINT, 0.70) * fres * 0.72;
-  vec3 gloss = SPEC_TINT * spec * 1.25 + RIM_TINT * sheen * 0.14;
+  // ambient floor keeps the shadow side glowing — this is a projection, not clay
+  vec3 body  = uColor * (0.34 + diff * 0.78 + fill * 0.26 + scan);
+  vec3 rim   = mix(uColor, RIM_TINT, 0.70) * fres * 0.95;
+  vec3 gloss = SPEC_TINT * spec * 1.45 + RIM_TINT * sheen * 0.20;
 
   vec3 col = (body + rim + gloss) * depthFalloff(vDepth);
   col += RIM_TINT * uFlash * 0.85;
@@ -186,8 +188,8 @@ void main() {
   float diff   = max(dot(N, L), 0.0);
   float streak = pow(max(dot(N, normalize(L + V)), 0.0), 34.0);
 
-  vec3 body = uColor * (0.14 + core * 0.52 + diff * 0.30);
-  vec3 col  = body + SPEC_TINT * streak * 0.55 + RIM_TINT * edge * 0.10;
+  vec3 body = uColor * (0.30 + core * 0.62 + diff * 0.28);
+  vec3 col  = body + SPEC_TINT * streak * 0.60 + RIM_TINT * edge * 0.12;
   col *= depthFalloff(vDepth);
   col += RIM_TINT * uFlash * 0.9;
   col += RIM_TINT * uBoost * 0.25;
@@ -579,12 +581,16 @@ function show(payload) {
   spin = true;
   mount.rotation.set(0, 0, 0);
   lookTarget.set(HOLO_DISPLAY ? 0 : 0.1, 1.15, 0);
+  // the orb steps aside — the subject owns the pedestal, with breathing room
+  try { setSentinel(true); } catch {}
 
   const label = typeof payload.label === "string" && payload.label.trim()
     ? payload.label.trim() : "Molecule";
+  // controls must exist BEFORE the label/legend are written into them
+  ensureControls();
   setLabel(label);
   buildLegend();
-  ensureControls();
+  syncControls();
   showcaseLayout();  // holograms get visual priority — dock work panels aside
   window.toast?.("info", `Projecting ${label}`);
   JBus.emitLocal("molsim.rendered", { label, atoms: atoms.length, bonds: bonds.length });
@@ -619,6 +625,7 @@ function close() {
   animMode = null; frames = null; animPlaying = false;
   hideControls();
   lookTarget.set(0, 1.15, 0);
+  try { setSentinel(false); } catch {}
 }
 
 JBus.on("molsim.show", show);
@@ -865,8 +872,20 @@ addEventListener("pointermove", (e) => {
 });
 addEventListener("pointerup", () => { dragging = false; });
 
-/* ---------- DOM: tooltip + control strip + legend ---------- */
-const calloutLayer = document.getElementById("callout-layer") || document.body;
+/* ---------- DOM: tooltip + control strip + legend ----------
+   Hologram chrome lives in its own top layer: #callout-layer sits at z-index 20,
+   which put the control strip UNDER the transcript column. */
+function chromeHost() {
+  let h = document.getElementById("holo-chrome");
+  if (!h) {
+    h = document.createElement("div");
+    h.id = "holo-chrome";
+    h.style.cssText = "position:fixed;inset:0;z-index:45;pointer-events:none;";
+    document.body.appendChild(h);
+  }
+  return h;
+}
+const calloutLayer = chromeHost();
 
 let styleEl = document.getElementById("molsim-style");
 if (!styleEl) {

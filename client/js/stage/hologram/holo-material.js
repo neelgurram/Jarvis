@@ -61,7 +61,11 @@ float holoScan(float worldY, float t, float depth) {
   return sweep * 0.75 + fine * 0.25 * fineFade;
 }
 
+// Guarded: if a consumer reuses HOLO_LIB but forgets to bind uFade, the
+// uniform arrives as (0,0) and an unguarded smoothstep would erase the whole
+// material. Fail open — full opacity, no fade.
 float holoDepthFade(float depth) {
+  if (uFade.y <= uFade.x) return 1.0;
   return 1.0 - smoothstep(uFade.x, uFade.y, depth);
 }
 `;
@@ -87,11 +91,14 @@ void main() {
   // Projected from the plate below: denser low, airier as it climbs.
   float grad = 0.82 + 0.34 * smoothstep(2.7, 0.5, vWorldY);
 
-  float a = (0.040 + core * 0.095 + fres * 0.40 + scan * 0.035) * grad;
+  // Additive shells stack: a part is typically 4-6 surfaces deep at its
+  // silhouette. Keep any single layer well under 1.0 so the sum lands on the
+  // shoulder of the tone curve instead of clipping the whole part to white.
+  float a = (0.032 + core * 0.072 + fres * 0.33 + scan * 0.028) * grad;
   a *= holoDepthFade(vDepth);
 
-  vec3 col = uColor * (0.42 + core * 0.30 + fres * 1.25 + scan * 0.30);
-  col += vec3(0.10, 0.28, 0.34) * fres * fres;  // cool rim lift, stays in family
+  vec3 col = uColor * (0.38 + core * 0.26 + fres * 1.00 + scan * 0.24);
+  col += vec3(0.06, 0.18, 0.22) * fres * fres;  // cool rim lift, stays in family
 
   gl_FragColor = vec4(col * (1.0 + uBoost), clamp(a * (1.0 + uBoost * 1.2), 0.0, 1.0));
   #include <tonemapping_fragment>
@@ -139,8 +146,8 @@ void main() {
   float fres = holoFresnel(N, V, 0.55);         // tighter: this rides a solid
   float scan = holoScan(vWorldY, uTime, vDepth);
 
-  float a = (fres * 0.38 + scan * 0.018) * holoDepthFade(vDepth);
-  vec3 col = uColor * (0.5 + fres * 1.5) + vec3(0.06, 0.20, 0.26) * fres * fres;
+  float a = (fres * 0.32 + scan * 0.016) * holoDepthFade(vDepth);
+  vec3 col = uColor * (0.45 + fres * 1.15) + vec3(0.05, 0.15, 0.20) * fres * fres;
 
   gl_FragColor = vec4(col * (1.0 + uBoost), clamp(a * (1.0 + uBoost * 1.2), 0.0, 1.0));
   #include <tonemapping_fragment>

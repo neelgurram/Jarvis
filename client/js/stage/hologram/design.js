@@ -31,6 +31,7 @@ import { JBus } from "../../core/bus.js";
 import { Spring } from "../../core/spring.js";
 import { scene, camera, onFrame, raycast, lookTarget } from "../stage.js";
 import { holoEdges, holoTime } from "./holo-material.js";
+import { setSentinel } from "../orb/orb.js";
 
 /* ---------- engineered-part material ----------------------------------------
    Design parts must read as MACHINED COMPONENTS, not neon wireframe: a
@@ -84,9 +85,11 @@ void main() {
   // slow build-line sweep — a projection tell, kept almost subliminal
   float scan = (0.5 + 0.5 * sin(vWorldPos.y * 9.0 - uTime * 0.9)) * 0.045;
 
-  vec3 body = uColor * (0.12 + diff * 0.64 + fill * 0.17 + scan);
-  vec3 rim  = mix(uColor, RIM_TINT, 0.62) * fres * 0.50;
-  vec3 col  = body + rim + SPEC_TINT * spec * 0.55 + RIM_TINT * bevel * 0.28;
+  // ambient floor: a machined part in a hologram still emits its own light,
+  // but stay under 1.0 on the lit side so nothing bleaches to white
+  vec3 body = uColor * (0.26 + diff * 0.58 + fill * 0.16 + scan);
+  vec3 rim  = mix(uColor, RIM_TINT, 0.62) * fres * 0.72;
+  vec3 col  = body + rim + SPEC_TINT * spec * 0.62 + RIM_TINT * bevel * 0.38;
 
   // depth recession keeps far internals from crowding the read
   col *= 1.0 - smoothstep(6.4, 9.8, vDepth) * 0.45;
@@ -125,21 +128,27 @@ function setBoost(mesh, boost) {
    energy + heat, never decoration. */
 const ROLES = [
   { id: "thermal", color: 0xffb84d, edge: 0xffd48a, alpha: 0.46, label: "ENERGY / HEAT",
-    re: /fuel|combust|burner|ignit|thermal|heat|coolant|radiator|exhaust|turbine|nozzle|reactor|battery|cell|capacit|power|magnet|coil|arc|laser|plasma|energy/i },
+    re: /thermal|energy|heat|fuel|combust|burner|ignit|coolant|radiator|exhaust|turbine|nozzle|reactor|battery|\bcell\b|capacit|power|magnet|coil|\barc\b|laser|plasma/i },
   { id: "moving", color: 0x7cebff, edge: 0xbff4ff, alpha: 0.62, label: "MOVING",
-    re: /rotor|shaft|gear|bearing|blade|piston|cam|linkage|hinge|joint|wheel|prop|impeller|actuator|servo|motor|spring|arm|axle|screw|drive/i },
+    re: /moving|motion|rotor|shaft|gear|bearing|blade|piston|\bcam\b|linkage|hinge|joint|wheel|prop|impeller|actuator|servo|motor|spring|axle|screw|drive/i },
   { id: "fluid", color: 0xa5eeff, edge: 0xeafcff, alpha: 0.30, label: "FLUID / FLOW",
-    re: /duct|pipe|hose|tube|manifold|intake|plenum|valve|pump|tank|reservoir|line|channel|port|flow|air|water|oil|hydraulic/i },
+    re: /fluid|flow|duct|pipe|hose|tube|manifold|intake|plenum|valve|pump|tank|reservoir|channel|hydraulic|coolant/i },
   { id: "signal", color: 0x4de8ff, edge: 0x9cf0ff, alpha: 0.58, label: "CONTROL",
-    re: /board|pcb|chip|sensor|circuit|wire|cable|controller|processor|antenna|module|electron|logic|display|led/i },
+    re: /signal|control|board|pcb|chip|sensor|circuit|wire|cable|processor|antenna|electron|logic|display|\bled\b/i },
   { id: "structure", color: 0x2596b6, edge: 0x6fd6ee, alpha: 0.52, label: "STRUCTURE",
-    re: /frame|chassis|housing|shell|case|mount|bracket|plate|body|base|rail|support|panel|cover|enclosure|ring|flange|hub|wall|deck/i },
+    re: /struct|frame|chassis|housing|shell|case|mount|bracket|plate|body|base|rail|support|panel|cover|enclosure|flange|\bhub\b|wall|deck/i },
 ];
 const DEFAULT_ROLE = { id: "structure", color: 0x2596b6, edge: 0x6fd6ee, alpha: 0.52, label: "STRUCTURE" };
 
+/** Classify a part. The designer's `group` is authoritative, then the part
+ *  NAME; the prose function text is only a last resort — matching on prose
+ *  mislabels things like "Housing Shell — carries bearing loads" as MOVING. */
 function roleFor(spec) {
-  const hay = `${spec?.group || ""} ${spec?.name || ""} ${spec?.function || spec?.blurb || ""}`;
-  for (const r of ROLES) if (r.re.test(hay)) return r;
+  for (const field of [spec?.group, spec?.name, spec?.function || spec?.blurb]) {
+    const hay = String(field || "");
+    if (!hay) continue;
+    for (const r of ROLES) if (r.re.test(hay)) return r;
+  }
   return DEFAULT_ROLE;
 }
 
@@ -510,6 +519,8 @@ function show(payload) {
   spin = true;
   mount.rotation.set(0, 0, 0);
   lookTarget.set(HOLO_DISPLAY ? 0 : 0.1, 1.15, 0);
+  // the orb steps aside — the device owns the pedestal, with breathing room
+  try { setSentinel(true); } catch {}
 
   ensureControls();
   setLabel(modelName);
@@ -543,11 +554,20 @@ function showcaseLayout() {
   }
 }
 
+// When ANOTHER subject takes the pedestal we still tear down, but the orb must
+// stay in its sentinel post — otherwise it swings back into the new subject.
+let handingOver = false;
 function clear() {
   disposeDevice();
   root.visible = false;
   hideControls();
   lookTarget.set(0, 1.15, 0);
+  if (!handingOver) { try { setSentinel(false); } catch {} }
+}
+function yieldStage() {
+  if (!root.visible) return;
+  handingOver = true;
+  try { clear(); } finally { handingOver = false; }
 }
 
 /* ---------- bus wiring ---------- */
@@ -560,9 +580,9 @@ JBus.on("design.result", (d) => {
   }
 });
 // A molecule / scenario taking the stage clears us (don't fight for the pedestal).
-JBus.on("molsim.show", () => { if (root.visible) clear(); });
-JBus.on("sim.scenario", () => { if (root.visible) clear(); });
-JBus.on("hologram.load", () => { if (root.visible) clear(); });
+JBus.on("molsim.show", yieldStage);
+JBus.on("sim.scenario", yieldStage);
+JBus.on("hologram.load", yieldStage);
 JBus.on("design.command", (d) => {
   if (!d?.action) return;
   if (d.action === "replay") replay();
@@ -659,8 +679,20 @@ addEventListener("pointerup", () => {
   dragging = false;
 });
 
-/* ---------- DOM: control strip + part list + callout --------------------- */
-const calloutLayer = document.getElementById("callout-layer") || document.body;
+/* ---------- DOM: control strip + part list + callout ---------------------
+   Hologram chrome lives in its own top layer: #callout-layer sits at z-index 20,
+   which put the strip and callouts UNDER the transcript column. */
+function chromeHost() {
+  let h = document.getElementById("holo-chrome");
+  if (!h) {
+    h = document.createElement("div");
+    h.id = "holo-chrome";
+    h.style.cssText = "position:fixed;inset:0;z-index:45;pointer-events:none;";
+    document.body.appendChild(h);
+  }
+  return h;
+}
+const calloutLayer = chromeHost();
 
 let styleEl = document.getElementById("design-style");
 if (!styleEl) {
@@ -705,7 +737,7 @@ if (!styleEl) {
     }
 
     .design-list {
-      position: absolute; left: 14px; top: 50%; transform: translateY(-50%);
+      position: absolute; left: 82px; top: 50%; transform: translateY(-50%);   /* clears the dock */
       width: 218px; max-height: 66vh; overflow-y: auto; z-index: 40;
       padding: 11px 10px 10px; border: 1px solid rgba(77,232,255,.22); border-radius: 10px;
       background: linear-gradient(180deg, rgba(9,26,44,.78), rgba(3,12,24,.84));
@@ -715,6 +747,12 @@ if (!styleEl) {
       scrollbar-width: thin; scrollbar-color: rgba(77,232,255,.28) transparent;
     }
     .design-list.holo { left: 20px; }
+    /* narrow frames: shrink the index so it never sits on top of the device */
+    @media (max-width: 980px) {
+      .design-list { width: 164px; padding: 9px 8px 8px; max-height: 46vh; left: 78px;
+        top: calc(var(--statusbar-h, 50px) + 18px); transform: none; }
+      .design-list .dl-item { font-size: 10px; padding: 4px 6px; }
+    }
     .design-list::-webkit-scrollbar { width: 6px; }
     .design-list::-webkit-scrollbar-thumb { background: rgba(77,232,255,.24); border-radius: 3px; }
     .design-list .dl-head {
@@ -749,7 +787,9 @@ if (!styleEl) {
       box-shadow: 0 8px 26px rgba(0,0,0,.55);
       font-family: var(--f-ui, sans-serif);
       opacity: 0; animation: dc-in .22s var(--ease-holo, ease-out) forwards;
-      transition: transform .18s cubic-bezier(.16,1,.3,1);
+      /* NO transform transition — layout writes transform every frame and a
+         transition would fight it (the card never reaches its target). The
+         easing already lives in the 3D springs driving the anchor. */
     }
     @keyframes dc-in { from { opacity: 0; filter: brightness(1.8); } to { opacity: 1; filter: none; } }
     .design-callout.flip { border-left: 1px solid rgba(77,232,255,.30); border-right: 2px solid var(--cyan-400, #4de8ff); text-align: right; }
@@ -930,17 +970,24 @@ function refreshCallouts() {
     }
     callouts.push(makeCallout(mesh, primary));
   }
+  // place immediately so a new card never flashes at the top-left corner
+  layoutCallouts();
 }
 
-/** Project, place, de-overlap, then draw the leader for every live card. */
-const _anchor = { x: 0, y: 0 };
+/** Project, place, de-overlap, then draw the leader for every live card.
+ *  Cards live in two tidy columns at the frame edges (the way a real technical
+ *  plate is annotated) and are de-overlapped inside their column. */
 function layoutCallouts() {
   if (!callouts.length) return;
   const W = innerWidth, H = innerHeight;
   const topLimit = 62;
   const bottomLimit = H - (HOLO_DISPLAY ? 96 : 148);   // clear the control strip
+  const available = bottomLimit - topLimit;
   const listRight = listEl && listEl.style.display !== "none"
     ? listEl.getBoundingClientRect().right + 14 : EDGE_PAD;
+  const colX = { "1": W - CARD_W - EDGE_PAD, "-1": Math.max(EDGE_PAD, listRight) };
+  // in a narrow window the two columns would collide — fall back to one column
+  const single = colX["-1"] + CARD_W + 30 > colX["1"];
 
   const lanes = { "-1": [], "1": [] };
   for (const c of callouts) {
@@ -950,7 +997,7 @@ function layoutCallouts() {
     c.ax = (_v.x * 0.5 + 0.5) * W;
     c.ay = (-_v.y * 0.5 + 0.5) * H;
     c.h = c.el.offsetHeight || 60;
-    c.side = c.ax >= W * 0.5 ? 1 : -1;    // card flies out to its own side
+    c.side = single ? 1 : (c.ax >= W * 0.5 ? 1 : -1);  // card flies out to its own side
     c.want = c.ay - c.h * 0.5;
     lanes[c.side].push(c);
   }
@@ -959,31 +1006,41 @@ function layoutCallouts() {
     const lane = lanes[key];
     if (!lane.length) continue;
     lane.sort((a, b) => a.want - b.want);
-    // pass 1: push down out of each other
+
+    // capacity: if the column physically cannot hold them all, drop the least
+    // important cards (never the selected one) rather than stacking them.
+    const needed = () => lane.reduce((s, c) => s + c.h, 0) + CARD_GAP * (lane.length - 1);
+    while (lane.length > 1 && needed() > available) {
+      let drop = -1;
+      for (let i = lane.length - 1; i >= 0; i--) if (lane[i].mesh !== selected) { drop = i; break; }
+      if (drop < 0) break;
+      const [gone] = lane.splice(drop, 1);
+      gone.el.style.display = "none";
+      gone.leader.style.display = "none";
+    }
+
+    // pass 1: push each card down until it clears the one above it
     let cursor = topLimit;
     for (const c of lane) {
       c.y = Math.max(c.want, cursor);
       cursor = c.y + c.h + CARD_GAP;
     }
-    // pass 2: if we ran off the bottom, slide the whole lane back up
+    // pass 2: if the stack ran past the bottom, slide it back up as one block;
+    // if that still isn't enough, pack strictly from the top (fits by capacity)
     const overflow = cursor - CARD_GAP - bottomLimit;
     if (overflow > 0) {
-      let up = Math.min(overflow, lane[0].y - topLimit);
+      const up = Math.min(overflow, lane[0].y - topLimit);
       for (const c of lane) c.y -= up;
-      // final clamp so nothing escapes the frame even in a tiny window
-      let cur = topLimit;
-      for (const c of lane) {
-        c.y = Math.min(Math.max(c.y, cur), Math.max(topLimit, bottomLimit - c.h));
-        cur = c.y + c.h + CARD_GAP;
+      if (overflow - up > 0.5) {
+        let cur = topLimit;
+        for (const c of lane) { c.y = cur; cur += c.h + CARD_GAP; }
       }
     }
   }
 
   for (const c of callouts) {
     if (c.el.style.display === "none") continue;
-    const x = c.side === 1
-      ? Math.min(W - CARD_W - EDGE_PAD, Math.max(c.ax + 46, W * 0.56))
-      : Math.max(listRight, Math.min(c.ax - 46 - CARD_W, W * 0.44 - CARD_W));
+    const x = colX[String(c.side)];
     c.el.classList.toggle("flip", c.side === -1);
     c.el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(c.y)}px, 0)`;
 
@@ -1100,7 +1157,9 @@ onFrame((dt, t) => {
   appearSpring.update(dt);
   scaleSpring.update(dt);
   explodeSpring.update(dt);
-  const s = appearSpring.value * scaleSpring.value;
+  // an exploded assembly is ~2x the envelope — pull the whole rig back so the
+  // fanned parts stay inside the frame instead of running off the top
+  const s = appearSpring.value * scaleSpring.value / (1 + explodeSpring.value * 0.62);
   mount.scale.setScalar(Math.max(0.001, s));
   if (spin && !dragging) mount.rotation.y += dt * 0.2;
 

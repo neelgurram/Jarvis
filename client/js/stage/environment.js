@@ -306,6 +306,27 @@ export function setEmitterStrength(v) {
 
 export const stageEnvironment = { setStageFocus, setEmitterStrength };
 
+/* The plate reacts to whichever projector is live: the pool slides under the
+   subject and the beam comes up. Wired on the bus rather than by importing the
+   projectors, so environment.js stays a leaf and nothing has to call us. Pedestal
+   coordinates mirror the ones each projector declares. */
+const PROJECTORS = HOLO_DISPLAY
+  ? { "hologram.load": [0, 0.5], "molsim.show": [0, 0.5], "design.model": [0, 0.5],
+      "sim.scenario": [0, 0.3], "sim.process": [0, 0.3] }
+  : { "hologram.load": [1.75, 0.2], "molsim.show": [0.1, 0.4], "design.model": [0.1, 0.4],
+      "sim.scenario": [0.1, 0.3], "sim.process": [0.1, 0.3] };
+const IDLE_TOPICS = ["hologram.close", "hologram.closed", "molsim.close",
+  "design.clear", "sim.clear", "sim.process.clear"];
+
+import("../core/bus.js").then(({ JBus }) => {
+  for (const [topic, xz] of Object.entries(PROJECTORS)) {
+    JBus.on(topic, () => { setStageFocus(xz[0], xz[1]); setEmitterStrength(1.0); });
+  }
+  for (const topic of IDLE_TOPICS) {
+    JBus.on(topic, () => { setStageFocus(FOCUS.x, FOCUS.z); setEmitterStrength(0.55); });
+  }
+}).catch(() => { /* stage still works standalone */ });
+
 /* ================= frame ================= */
 let lastPixH = -1;
 const FOV_K = 1 / (2 * Math.tan((50 * Math.PI) / 360)); // matches camera fov 50

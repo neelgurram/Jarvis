@@ -44,7 +44,8 @@ if (!style) {
     backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
     box-shadow: 0 8px 28px rgba(0,0,0,.58);
     opacity: 0; animation: holo-card-in .22s var(--ease-holo) forwards;
-    transition: transform .18s cubic-bezier(.16,1,.3,1);
+    /* NO transform transition — update() writes transform every frame and a
+       transition would fight it. Easing lives in the 3D motion, not here. */
     z-index: 42;
   }
   @keyframes holo-card-in { from { opacity: 0; filter: brightness(1.8); } to { opacity: 1; filter: none; } }

@@ -119,7 +119,9 @@ async def cache_policy(request: Request, call_next):
     path = request.url.path
     if path.startswith(("/vendor/", "/assets/")):
         response.headers["Cache-Control"] = "public, max-age=604800"
-    elif path.startswith(("/js/", "/css/")) or path in ("/", "/hologram", "/sw.js", "/index.html"):
+    elif path.startswith(("/js/", "/css/")) or path in (
+        "/", "/hologram", "/simulation", "/sw.js", "/index.html"
+    ):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -171,6 +173,22 @@ async def hologram_display():
 
     Open on a second monitor: it joins the same event bus, so 'show me a
     rocket' by voice renders here while the main screen stays conversational.
+    """
+    from fastapi.responses import FileResponse
+
+    return FileResponse(CLIENT_DIR / "index.html")
+
+
+@app.get("/simulation")
+async def simulation_display():
+    """Dedicated SIMULATION screen — same client, pure-simulation mode.
+
+    The sibling of /hologram: open it on a second monitor (or pop it out with
+    the SIM chip in the status bar) and it joins the same event bus, so a
+    spoken "simulate a web that holds me" runs the swing/process animation
+    here — subject header, instrument rail, verdict — while the main screen
+    stays conversational. Both windows stay in sync because every sim topic
+    (simulation.*, sim.*, molsim.*) is broadcast to every connected client.
     """
     from fastapi.responses import FileResponse
 

@@ -434,6 +434,166 @@ body {
 .holo-display .sub { border-left: none; border-bottom: 1px solid var(--a-border); }
 .holo-display #panel-layer { inset: var(--statusbar-h) 0 0 0; }
 
+/* ---------------- simulation screen (/simulation) ----------------
+   The sibling of /hologram. It inherits the projection-screen strip-down above
+   (dock/console/log/mode-dots gone, 3D volume centred) and adds a fixed
+   composition of its own, so nothing ever lands on top of the subject:
+
+     top     status bar, then the SIMULATION header (subject · material · state)
+     right   instrument rail — gauges, stage lists, readouts
+     bottom  control strip band, then the centred subtitle strip beneath it
+*/
+.sim-display {
+  --simhead-h: 58px;
+  --sim-rail-w: 268px;
+  --sim-top: calc(var(--statusbar-h) + var(--simhead-h) + 22px);
+  --sim-strip-y: 116px;
+}
+/* No windowed panels here. The whiteboard, lab and research windows auto-open
+   on their own bus events and would land straight on top of the subject — they
+   belong to the operator's screen. This one shows the simulation and its
+   instruments, nothing else. */
+.sim-display #panel-layer { display: none !important; }
+
+/* header — slim, holographic, three-column with the subject on the centre line */
+#sim-head {
+  position: fixed; z-index: 41;
+  top: var(--statusbar-h); left: 0; right: 0; height: var(--simhead-h);
+  display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+  gap: var(--s-4); padding: 0 var(--s-5);
+  background: linear-gradient(180deg, rgba(4,16,31,0.86), rgba(4,16,31,0.10));
+  border-bottom: 1px solid var(--a-hairline);
+  backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  animation: materialize var(--t-mid) var(--ease-holo);
+}
+#sim-head .sh-side { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
+#sim-head .sh-right { justify-content: flex-end; }
+#sim-head .sh-tick {
+  width: 2px; height: 15px; border-radius: 1px;
+  background: var(--cyan-400); box-shadow: 0 0 10px var(--a-glow);
+}
+#sim-head .sh-eyebrow {
+  font-family: var(--f-mono); font-size: var(--t-label);
+  letter-spacing: var(--tracking-title); color: var(--cyan-500); white-space: nowrap;
+}
+#sim-head .sh-mid { min-width: 0; text-align: center; }
+#sim-head .sh-subject {
+  font-family: var(--f-display); font-size: 16px; font-weight: 700;
+  letter-spacing: 4.5px; color: var(--cyan-200); text-shadow: 0 0 18px var(--a-glow);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  transition: color var(--t-mid) var(--ease-out);
+}
+#sim-head .sh-meta {
+  display: flex; align-items: center; justify-content: center; gap: var(--s-3);
+  margin-top: 3px; font-family: var(--f-mono); font-size: var(--t-eyebrow);
+  letter-spacing: 2.4px; color: var(--text-mute);
+  white-space: nowrap; overflow: hidden;
+}
+#sim-head .sh-mat { color: var(--cyan-500); }
+#sim-head .sh-label { position: relative; padding-left: var(--s-3); }
+#sim-head .sh-label::before {
+  content: ""; position: absolute; left: 0; top: 2px; bottom: 2px;
+  border-left: 1px solid var(--a-hairline);
+}
+#sim-head .sh-elapsed {
+  font-family: var(--f-mono); font-size: 10.5px; letter-spacing: 2px;
+  color: var(--text-mute); font-variant-numeric: tabular-nums;
+}
+#sim-head .sh-state {
+  display: flex; align-items: center; gap: var(--s-2);
+  padding: 4px 11px; border-radius: 20px;
+  border: 1px solid var(--a-hairline); background: var(--a-faint);
+  font-family: var(--f-mono); font-size: var(--t-label); letter-spacing: 2.6px;
+  color: var(--text-dim); white-space: nowrap;
+  transition: color var(--t-mid) var(--ease-out), border-color var(--t-mid) var(--ease-out),
+              background var(--t-mid) var(--ease-out), box-shadow var(--t-mid) var(--ease-out);
+}
+#sim-head .sh-state i {
+  width: 6px; height: 6px; border-radius: 50%;
+  background: currentColor; box-shadow: 0 0 9px currentColor;
+}
+#sim-head .sh-state[data-s="standby"] { color: var(--text-mute); }
+#sim-head .sh-state[data-s="standby"] i { box-shadow: none; opacity: 0.6; }
+#sim-head .sh-state[data-s="building"] {
+  color: var(--cyan-300); border-color: var(--a-border); background: var(--a-fill);
+}
+#sim-head .sh-state[data-s="testing"] {
+  color: var(--amber); border-color: rgba(255,184,77,0.42); background: rgba(255,184,77,0.08);
+}
+#sim-head .sh-state[data-s="complete"] {
+  color: var(--green); border-color: rgba(88,255,177,0.45); background: rgba(88,255,177,0.09);
+  box-shadow: 0 0 22px -6px rgba(88,255,177,0.7);
+}
+#sim-head .sh-state[data-s="fail"] {
+  color: var(--red); border-color: rgba(255,93,108,0.5); background: rgba(255,93,108,0.10);
+  box-shadow: 0 0 22px -6px rgba(255,93,108,0.75);
+}
+#sim-head .sh-state[data-s="building"] i,
+#sim-head .sh-state[data-s="testing"] i { animation: sim-pip 1.5s steps(1, end) infinite; }
+@keyframes sim-pip { 50% { opacity: 0.25; } }
+/* a slow light sweep along the header's lower edge while a run is live */
+#sim-head .sh-scan {
+  position: absolute; left: 0; right: 0; bottom: -1px; height: 1px; opacity: 0;
+  background: linear-gradient(90deg, transparent, var(--cyan-400), transparent);
+  background-size: 34% 100%; background-repeat: no-repeat;
+  transition: opacity var(--t-mid) var(--ease-out);
+}
+#sim-head:has(.sh-state[data-s="building"]) .sh-scan,
+#sim-head:has(.sh-state[data-s="testing"]) .sh-scan {
+  opacity: 0.85; animation: sim-sweep 3.4s var(--ease-out) infinite;
+}
+@keyframes sim-sweep { from { background-position: -34% 0; } to { background-position: 134% 0; } }
+
+/* nothing decorative competes with the subject: telemetry rings, the mode list
+   and the pinned gesture key all belong to the operator's screen, not this one */
+.sim-display #hud-telemetry,
+.sim-display #hud-modes,
+.sim-display #gk-mini { display: none !important; }
+/* announcements and toasts drop below the header instead of underneath it */
+.sim-display #hud-banner { top: calc(var(--statusbar-h) + var(--simhead-h) + 12px); }
+.sim-display #toast-root {
+  top: auto; bottom: calc(var(--sim-strip-y) + 58px); right: var(--s-5);
+  align-items: flex-end;
+}
+
+/* instrument rail — every sim readout docks right, clear of the subject */
+body.sim-display .simscn-panel,
+body.sim-display .simproc-panel {
+  left: auto; right: var(--s-5); top: var(--sim-top); transform: none;
+  width: var(--sim-rail-w); max-width: var(--sim-rail-w);
+}
+body.sim-display .simproc-panel { min-width: var(--sim-rail-w); }
+/* the design parts list keeps the opposite rail, below the header */
+body.sim-display .design-list { left: var(--s-5); max-height: 58vh; }
+
+/* control strips share one band, above the subtitles and clear of the rail */
+body.sim-display .simscn-strip,
+body.sim-display .simproc-strip,
+body.sim-display .molsim-strip,
+body.sim-display .design-strip {
+  left: 50%; right: auto; transform: translateX(-50%);
+  bottom: var(--sim-strip-y);
+  max-width: min(760px, calc(100vw - var(--s-5) * 2));
+}
+
+/* narration lands as a centred subtitle strip, height-capped so it can never
+   grow up into the controls */
+.sim-display #transcript {
+  bottom: 26px; width: min(680px, 58vw); max-height: 74px;
+}
+.sim-display .sub { text-align: center; }
+.sim-display .sub .who { letter-spacing: 2.6px; }
+
+/* the pop-out chip in the main window's status bar */
+#sim-chip.popout {
+  cursor: pointer; font-family: var(--f-mono); line-height: 1;
+  padding: 4px 10px; appearance: none;
+}
+#sim-chip.popout:hover {
+  color: var(--cyan-300); border-color: var(--a-border-strong);
+  background: var(--a-fill); box-shadow: 0 0 14px rgba(77,232,255,0.18);
+}
+
 /* ---------------- scrollbars ---------------- */
 * { scrollbar-width: thin; scrollbar-color: rgba(77,232,255,0.24) transparent; }
 ::-webkit-scrollbar { width: 7px; height: 7px; }
