@@ -196,6 +196,15 @@ def _hazard_screen(text: str) -> dict:
 # ---------------------------------------------------------------------------
 # IDENTIFY — the LLM turns the request into a structured target spec.
 # ---------------------------------------------------------------------------
+def _join_names(items: list) -> str:
+    items = [str(i) for i in items if i]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    return ", ".join(items[:-1]) + " and " + items[-1]
+
+
 def _known_names() -> str:
     mol_names = ", ".join(sorted(rc._NAME_TO_SMILES.keys()))
     poly_names = ", ".join(sorted(rc._POLYMER_REPEAT.keys()))
@@ -304,6 +313,12 @@ class Simulation:
 
         # 5. PERFORMANCE SIM (real research_calc)
         performance = await self._performance(spec)
+
+        # 5b. CANDIDATE SCREEN — visibly test several real materials and report
+        # which WORK and which FAIL for the load ("what does and doesn't work").
+        candidates = await self._candidate_screen(spec, performance)
+        if candidates:
+            performance["candidates"] = candidates
 
         # 6. SYNTHESIS ROUTE (grounded real-world how-to; hazard-screened)
         route = await self._route(query, spec)
@@ -527,7 +542,10 @@ class Simulation:
         q = query.lower()
         for kw, label in (
             ("spider silk", "Spider silk"), ("spider web", "Spider silk web"),
-            ("web fluid", "Spider silk"), ("silk", "Silk"),
+            ("web fluid", "Spider silk"), ("spiderman", "Spider silk"),
+            ("spider-man", "Spider silk"), ("spider man", "Spider silk"),
+            ("spider", "Spider silk"), ("webbing", "Spider silk"),
+            ("web shooter", "Spider silk"), ("silk", "Silk"),
             ("nylon", "Nylon-6,6"), ("kevlar", "Kevlar"),
             ("polyester", "Polyester (PET)"), ("polyethylene", "Polyethylene"),
             ("polystyrene", "Polystyrene"), ("teflon", "PTFE (Teflon)"),
@@ -546,7 +564,9 @@ class Simulation:
     def _polymer_heuristic(q: str) -> dict:
         """Map a request to (kind, monomer, n, material_key) deterministically."""
         table = [
-            (("spider silk", "spider web", "web fluid", "dragline", "spidroin"),
+            (("spider silk", "spider web", "web fluid", "dragline", "spidroin",
+              "spider", "spiderman", "spider-man", "spider man", "webbing",
+              "web fluid", "web-fluid", "webfluid", "web shooter"),
              {"kind": "polymer", "monomer": "glycine", "n": 24,
               "material_key": "spider_dragline"}),
             (("silk", "spidroin"),
@@ -746,6 +766,60 @@ class Simulation:
             "compare_top": (compare.get("value") or [])[:5],
             "visual_unavailable": err,
         }
+
+    # ------------------------------------------------------ candidate screen
+    async def _candidate_screen(self, spec: dict, performance: dict) -> list:
+        """Test a spread of real materials against the same load and report,
+        visibly, which ones work and which don't — the experimental 'try things
+        and see what holds' the user wants. Only runs for load-bearing targets."""
+        if not performance.get("tested"):
+            return []
+        design_N = float(performance.get("design_load_N") or 0.0)
+        if design_N <= 0:
+            return []
+        # A representative spread from weak to exotic-strong.
+        trial_keys = ["nylon66", "silkworm_silk", "spider_dragline", "steel_wire",
+                      "kevlar49", "dyneema", "carbon_fiber", "cnt_fiber"]
+        FEASIBLE_MM = 3.0  # a person-scale strand you could actually shoot/handle
+        cands = []
+        for key in trial_keys:
+            k = rc.resolve_material(key)
+            if not k:
+                continue
+            sizing = rc.strand_sizing(design_N, k)
+            d = float(sizing.get("diameter_mm_at_ultimate") or 0.0)
+            if d <= 0:
+                continue
+            name = rc.MATERIALS_DB.get(k, {}).get("name", k)
+            cands.append({"key": k, "name": name, "diameter_mm": round(d, 2),
+                          "works": bool(d <= FEASIBLE_MM)})
+        if not cands:
+            return []
+        works = [c["name"] for c in cands if c["works"]]
+        fails = [c["name"] for c in cands if not c["works"]]
+        # Publish a comparison visual/board.
+        await self._publish("simulation.candidates", {
+            "design_load_N": round(design_N, 1),
+            "feasible_mm": FEASIBLE_MM,
+            "candidates": cands,
+        })
+        # Speak the shortlist honestly.
+        def _short(names):
+            names = [n.split(" (")[0] for n in names]
+            return _join_names(names[:4])
+        if works and fails:
+            await self._speak(
+                f"Screening candidate materials, sir. {_short(works)} would hold. "
+                f"{_short(fails)} would not.")
+        elif works:
+            await self._speak(
+                f"Screening candidates, sir. All viable options hold, "
+                f"{_short(works)} among them.")
+        else:
+            await self._speak(
+                "Screening candidates, sir. None form a practical strand at this "
+                "load — the requirement is extreme.")
+        return cands
 
     # ------------------------------------------------------------------ route
     async def _route(self, query: str, spec: dict) -> dict:
