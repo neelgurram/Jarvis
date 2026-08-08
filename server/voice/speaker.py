@@ -86,7 +86,9 @@ class PiperSpeaker:
         return self._speaking.is_set()
 
     def speak(self, text: str, final: bool = True) -> None:
-        text = (text or "").strip()
+        from ..persona import speech_normalize  # avoid import cycle at module load
+
+        text = speech_normalize(text)
         if text:
             self._queue.put((text, final))
 

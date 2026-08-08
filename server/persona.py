@@ -6,8 +6,42 @@ formal address, extreme concision, calm under pressure, dry understated wit.
 from __future__ import annotations
 
 import random
+import re
 
 from .config import settings
+
+# --- spoken-text normalization -------------------------------------------
+# The LLM emits markdown (**bold**, - bullets, `code`, headings, ->) that a
+# TTS engine reads out literally ("asterisk", "dash", "backtick"). Strip it so
+# JARVIS speaks like a person, not a document.
+_URL_RE = re.compile(r"https?://\S+")
+_CODE_FENCE_RE = re.compile(r"```.*?```", re.S)
+_EMPH_RE = re.compile(r"(\*{1,3}|_{1,3})(?=\S)(.+?)(?<=\S)\1")
+_HEAD_RE = re.compile(r"^\s{0,3}#{1,6}\s*", re.M)
+_BULLET_RE = re.compile(r"^\s*[-*•]\s+", re.M)          # leading list dashes
+_NUMLIST_RE = re.compile(r"^\s*\d+[.)]\s+", re.M)
+_INLINE_DASH_RE = re.compile(r"\s[-–—]\s")               # "x - y" spoken pauses
+_ARROW_RE = re.compile(r"\s*-+>\s*")
+_LEFTOVER_RE = re.compile(r"[*_`#>|~]")                  # stray markdown glyphs
+_MULTISPACE_RE = re.compile(r"[ \t]{2,}")
+
+
+def speech_normalize(text: str) -> str:
+    """Convert model markdown into something that sounds natural spoken."""
+    if not text:
+        return ""
+    t = _CODE_FENCE_RE.sub(" ", text)
+    t = _URL_RE.sub("a link", t)
+    t = _EMPH_RE.sub(r"\2", t)          # **bold**/_italic_ -> bold/italic words
+    t = _HEAD_RE.sub("", t)             # drop heading hashes
+    t = _BULLET_RE.sub("", t)           # drop leading list dashes/bullets
+    t = _NUMLIST_RE.sub("", t)          # drop "1." "2)" list markers
+    t = _ARROW_RE.sub(" to ", t)        # "A -> B" -> "A to B"
+    t = _INLINE_DASH_RE.sub(", ", t)    # dash-as-pause -> comma pause
+    t = t.replace("&", " and ").replace("%", " percent")
+    t = _LEFTOVER_RE.sub("", t)         # remove any remaining * _ ` # > | ~
+    t = _MULTISPACE_RE.sub(" ", t)
+    return t.strip()
 
 SYSTEM_PROMPT = f"""You are JARVIS, a refined AI assistant running locally on \
 {settings.user_name}'s machine. You are one coherent intelligence across voice, \

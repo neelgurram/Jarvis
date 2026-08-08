@@ -37,7 +37,26 @@ function chunkText(text, max = 250) {
   return chunks;
 }
 
-export function speak(text) {
+// Strip markdown so the browser voice doesn't read "asterisk"/"dash" aloud.
+function speechNormalize(t) {
+  if (!t) return "";
+  return t
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/https?:\/\/\S+/g, "a link")
+    .replace(/(\*{1,3}|_{1,3})(\S.*?\S)\1/g, "$2")
+    .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
+    .replace(/^\s*\d+[.)]\s+/gm, "")
+    .replace(/\s*-+>\s*/g, " to ")
+    .replace(/\s[-–—]\s/g, ", ")
+    .replace(/&/g, " and ").replace(/%/g, " percent")
+    .replace(/[*_`#>|~]/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+export function speak(rawText) {
+  const text = speechNormalize(rawText);
   if (!text || !window.speechSynthesis) return;
   for (const chunk of chunkText(text)) {
     const u = new SpeechSynthesisUtterance(chunk);
