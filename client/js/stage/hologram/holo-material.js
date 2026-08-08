@@ -1,21 +1,68 @@
-// Shared holographic material family — fresnel edge glow + vertical scanline
-// sweep + faint interior fill, with a bright edge-line overlay per part.
-// Every material must look correct with bloom OFF (design rule).
+// Shared holographic material family.
+//
+// DESIGN CONTRACT — a hologram is LIGHT SHAPED LIKE AN OBJECT, not a neon
+// wireframe. Every surface therefore layers three things, in this order:
+//   1. a readable translucent CORE   (facing-ratio density, so volume reads)
+//   2. a smooth FRESNEL RIM          (silhouette, so form reads)
+//   3. a whisper of PROJECTOR NOISE  (slow sweep + fine scan, so it reads live)
+// Rule: it must look correct with bloom OFF and gorgeous with bloom ON. Nothing
+// here relies on post to be legible.
+//
+// Colour pipeline: these are ShaderMaterials, so they must encode themselves
+// when drawing straight to the canvas (MED/LOW). Every fragment shader ends
+// with <tonemapping_fragment> + <colorspace_fragment>; three only injects the
+// tone curve for canvas draws, so the exact same shader stays correct through
+// the HIGH-tier composer. See stage.js for the full explanation.
 
 import * as THREE from "three";
 
 export const holoTime = { value: 0 }; // advanced by viewer.js each frame
 
-const SURF_VERT = /* glsl */ `
+/* Depth falloff shared by every holo shader, matched to scene.fog so a holo
+   part 20m out recedes exactly like the grid behind it. */
+export const HOLO_FADE = { value: new THREE.Vector2(15.0, 32.0) };
+
+/** Reusable GLSL for other projectors (molecule.js, sim/*) — vertex payload. */
+export const HOLO_VERT = /* glsl */ `
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying float vWorldY;
+varying float vDepth;
 void main() {
   vNormal = normalize(normalMatrix * normal);
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vViewDir = normalize(-mv.xyz);
   vWorldY = (modelMatrix * vec4(position, 1.0)).y;
+  vDepth = -mv.z;
   gl_Position = projectionMatrix * mv;
+}
+`;
+
+/** Reusable GLSL helpers: smooth fresnel, projector noise, depth fade. */
+export const HOLO_LIB = /* glsl */ `
+uniform vec2 uFade;
+
+// Soft-shouldered fresnel. A raw pow() gives a hard neon ring; blending a
+// smoothstep body with a tight pow tail gives a rim that has a falloff you can
+// actually see through, which is what makes it read as glass-and-light.
+float holoFresnel(vec3 n, vec3 v, float tighten) {
+  float f = 1.0 - abs(dot(normalize(n), normalize(v)));
+  float soft = f * f * (3.0 - 2.0 * f);
+  return mix(soft, pow(f, 4.0), tighten);
+}
+
+// One slow band travelling up the model + a very faint fine scan. Both are
+// deliberately low-amplitude: a strobe is what cheap holograms do.
+float holoScan(float worldY, float t, float depth) {
+  float band = fract(worldY * 0.2 - t * 0.055);
+  float sweep = exp(-pow((band - 0.5) * 6.5, 2.0));
+  float fine = 0.5 + 0.5 * sin(worldY * 34.0 - t * 0.7);
+  float fineFade = 1.0 - smoothstep(6.0, 16.0, depth); // no shimmer at distance
+  return sweep * 0.75 + fine * 0.25 * fineFade;
+}
+
+float holoDepthFade(float depth) {
+  return 1.0 - smoothstep(uFade.x, uFade.y, depth);
 }
 `;
 
@@ -26,23 +73,45 @@ uniform float uBoost;
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying float vWorldY;
+varying float vDepth;
+${HOLO_LIB}
 void main() {
-  float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.4);
-  float scan = smoothstep(0.0, 0.12, 0.12 - abs(fract(vWorldY * 0.5 - uTime * 0.12) - 0.5) * 0.24);
-  float a = 0.055 + fresnel * 0.4 + scan * 0.05;
-  vec3 col = uColor * (0.5 + fresnel * 1.5 + scan * 0.6);
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewDir);
+  float ndv = abs(dot(N, V));
+
+  float fres = holoFresnel(N, V, 0.32);
+  float core = ndv * ndv;                       // denser where it faces us
+  float scan = holoScan(vWorldY, uTime, vDepth);
+
+  // Projected from the plate below: denser low, airier as it climbs.
+  float grad = 0.82 + 0.34 * smoothstep(2.7, 0.5, vWorldY);
+
+  float a = (0.040 + core * 0.095 + fres * 0.40 + scan * 0.035) * grad;
+  a *= holoDepthFade(vDepth);
+
+  vec3 col = uColor * (0.42 + core * 0.30 + fres * 1.25 + scan * 0.30);
+  col += vec3(0.10, 0.28, 0.34) * fres * fres;  // cool rim lift, stays in family
+
   gl_FragColor = vec4(col * (1.0 + uBoost), clamp(a * (1.0 + uBoost * 1.2), 0.0, 1.0));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
+function holoUniforms(colorHex) {
+  return {
+    uColor: { value: new THREE.Color(colorHex) },
+    uTime: holoTime,
+    uBoost: { value: 0 },
+    uFade: HOLO_FADE,
+  };
+}
+
 export function holoSurface(colorHex = 0x4de8ff) {
   return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(colorHex) },
-      uTime: holoTime,
-      uBoost: { value: 0 },
-    },
-    vertexShader: SURF_VERT,
+    uniforms: holoUniforms(colorHex),
+    vertexShader: HOLO_VERT,
     fragmentShader: SURF_FRAG,
     transparent: true,
     blending: THREE.AdditiveBlending,
@@ -62,23 +131,27 @@ uniform float uBoost;
 varying vec3 vNormal;
 varying vec3 vViewDir;
 varying float vWorldY;
+varying float vDepth;
+${HOLO_LIB}
 void main() {
-  float fresnel = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 3.0);
-  float scan = smoothstep(0.0, 0.12, 0.12 - abs(fract(vWorldY * 0.5 - uTime * 0.12) - 0.5) * 0.24);
-  float a = fresnel * 0.42 + scan * 0.025;
-  vec3 col = uColor * (0.55 + fresnel * 1.6);
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewDir);
+  float fres = holoFresnel(N, V, 0.55);         // tighter: this rides a solid
+  float scan = holoScan(vWorldY, uTime, vDepth);
+
+  float a = (fres * 0.38 + scan * 0.018) * holoDepthFade(vDepth);
+  vec3 col = uColor * (0.5 + fres * 1.5) + vec3(0.06, 0.20, 0.26) * fres * fres;
+
   gl_FragColor = vec4(col * (1.0 + uBoost), clamp(a * (1.0 + uBoost * 1.2), 0.0, 1.0));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
 export function holoRim(colorHex = 0x4de8ff) {
   return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(colorHex) },
-      uTime: holoTime,
-      uBoost: { value: 0 },
-    },
-    vertexShader: SURF_VERT,
+    uniforms: holoUniforms(colorHex),
+    vertexShader: HOLO_VERT,
     fragmentShader: RIM_FRAG,
     transparent: true,
     blending: THREE.AdditiveBlending,
@@ -87,14 +160,21 @@ export function holoRim(colorHex = 0x4de8ff) {
   });
 }
 
-export function holoEdges(geometry, colorHex = 0x7cebff, opacity = 0.55) {
-  return new THREE.LineSegments(
+/* Edge overlay. LineBasicMaterial is always exactly one device pixel wide, so
+   the wire stays hairline at any zoom — that is the point. fog:true lets the
+   stage fog dissolve edges at distance so a dense model does not turn into a
+   ball of wire. `.opacity` stays a plain material property because setBoost
+   and design.js write to it directly. */
+export function holoEdges(geometry, colorHex = 0x7cebff, opacity = 0.5) {
+  const line = new THREE.LineSegments(
     new THREE.EdgesGeometry(geometry, 18),
     new THREE.LineBasicMaterial({
       color: colorHex, transparent: true, opacity,
-      blending: THREE.AdditiveBlending, depthWrite: false,
+      blending: THREE.AdditiveBlending, depthWrite: false, fog: true,
     })
   );
+  line.userData.baseOpacity = opacity;
+  return line;
 }
 
 /**
@@ -119,7 +199,10 @@ export function part(geometry, opts = {}) {
 export function setBoost(mesh, boost) {
   if (mesh.material?.uniforms?.uBoost) mesh.material.uniforms.uBoost.value = boost;
   const line = mesh.children.find((c) => c.isLineSegments);
-  if (line) line.material.opacity = 0.55 + boost * 0.45;
+  if (line) {
+    const base = line.userData.baseOpacity ?? 0.5;
+    line.material.opacity = base + boost * (1 - base);
+  }
   // Solid-mode parts carry the highlight on their fresnel rim shell.
   for (const c of mesh.children) {
     if (c.userData?.holoRim && c.material?.uniforms?.uBoost) {
@@ -131,17 +214,18 @@ export function setBoost(mesh, boost) {
 /* ================= schematic layer — 3D blueprint annotations =============
    Makes every model read as a technical schematic: dashed reference rings,
    axis datums, dimension lines with end ticks, and text tags. All additive,
-   dim cyan, never louder than the parts themselves. */
+   dim cyan, never louder than the parts themselves. fog:true so the far side
+   of a datum ring sits behind the model instead of cutting across it. */
 
-const lineMat = (color = 0x1fa8c9, opacity = 0.4) =>
+const lineMat = (color = 0x1fa8c9, opacity = 0.36) =>
   new THREE.LineBasicMaterial({
-    color, transparent: true, opacity,
+    color, transparent: true, opacity, fog: true,
     blending: THREE.AdditiveBlending, depthWrite: false,
   });
 
-const dashMat = (color = 0x1fa8c9, opacity = 0.35) =>
+const dashMat = (color = 0x1fa8c9, opacity = 0.3) =>
   new THREE.LineDashedMaterial({
-    color, transparent: true, opacity, dashSize: 0.09, gapSize: 0.06,
+    color, transparent: true, opacity, dashSize: 0.09, gapSize: 0.06, fog: true,
     blending: THREE.AdditiveBlending, depthWrite: false,
   });
 
@@ -170,28 +254,43 @@ export function dimensionLine(from, to, color = 0x1fa8c9) {
     b.clone().add(tick), b.clone().sub(tick),
   ];
   const geo = new THREE.BufferGeometry().setFromPoints(pts);
-  return new THREE.LineSegments(geo, lineMat(color, 0.5));
+  return new THREE.LineSegments(geo, lineMat(color, 0.45));
 }
 
-/** Monospace text tag rendered to a sprite ("Ø 120mm", "INTAKE", "A-A"). */
+/** Monospace text tag rendered to a sprite ("Ø 120mm", "INTAKE", "A-A").
+    Drawn at device resolution so the glyphs stay crisp under bloom instead of
+    turning into a smear — the label is information, not decoration. */
 export function textSprite(text, size = 0.28, color = "#7cebff") {
+  const dpr = Math.min(Math.max(globalThis.devicePixelRatio || 1, 1), 2);
   const c = document.createElement("canvas");
   const g = c.getContext("2d");
-  const font = "28px 'Share Tech Mono', monospace";
-  g.font = font;
+  const px = 28;
+  g.font = `${px}px 'Share Tech Mono', monospace`;
   const w = Math.ceil(g.measureText(text).width) + 16;
-  c.width = w; c.height = 44;
-  g.font = font;
-  g.fillStyle = color;
-  g.shadowColor = "rgba(77,232,255,0.8)";
-  g.shadowBlur = 8;
+  const h = 44;
+  c.width = Math.ceil(w * dpr);
+  c.height = Math.ceil(h * dpr);
+  g.scale(dpr, dpr);
+  g.font = `${px}px 'Share Tech Mono', monospace`;
   g.textBaseline = "middle";
-  g.fillText(text, 8, 24);
+  // Soft halo underneath keeps small type legible over bright geometry without
+  // the fat outer glow that made tags look like they were melting.
+  g.shadowColor = "rgba(30,150,190,0.55)";
+  g.shadowBlur = 5;
+  g.fillStyle = color;
+  g.fillText(text, 8, h / 2);
+  g.shadowBlur = 0;
+  g.fillText(text, 8, h / 2); // second pass: crisp core over the halo
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.minFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.anisotropy = 4;
   const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: new THREE.CanvasTexture(c), transparent: true,
+    map: tex, transparent: true, fog: true,
     blending: THREE.AdditiveBlending, depthWrite: false,
   }));
-  sprite.scale.set((w / 44) * size, size, 1);
+  sprite.scale.set((w / h) * size, size, 1);
   return sprite;
 }
 
@@ -204,7 +303,7 @@ export function schematicFrame(radius = 1.5, height = 2.4) {
     new THREE.BufferGeometry().setFromPoints([
       new THREE.Vector3(0, -height / 2, 0), new THREE.Vector3(0, height / 2 + 0.25, 0),
     ]),
-    dashMat(0x0e5f7a, 0.3)
+    dashMat(0x0e5f7a, 0.26)
   );
   axis.computeLineDistances();
   g.add(axis);

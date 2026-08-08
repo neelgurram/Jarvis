@@ -88,6 +88,21 @@ async def on_chat_user(topic: str, data) -> None:
             )
             return
 
+    # Practical DIY FIRST: "how do I make web fluid with stuff from CVS" is a
+    # shopping-list question, not a biotech one. This must outrank every R&D
+    # engine or "make ... web fluid" gets captured by the simulation pipeline.
+    try:
+        from .diy_recipe import wants_diy
+
+        is_diy = wants_diy(text)
+    except Exception:
+        is_diy = False
+    if is_diy:
+        await bus.publish("diy.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return
+
     # Molecular lab (fires BEFORE the hologram-library fallback, since "show me"
     # also triggers hologram intent): real 3D structures, element fusion, and
     # visual synthesis simulation.

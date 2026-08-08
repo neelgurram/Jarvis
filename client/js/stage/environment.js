@@ -1,71 +1,341 @@
-// Stage environment — circular holo grid floor + drifting dust motes.
+// Stage environment — the holo-table itself.
+//
+// Four layers, back to front:
+//   1. FLOOR   one shaded disc: radial gradient plate + distance-faded polar
+//              grid + a soft projection pool under the working volume. No hard
+//              horizon, no line soup — the grid dissolves into the backdrop.
+//   2. CONE    the projection volume rising off the plate. Bright at the base,
+//              denser at the silhouette (cheap volumetric), fading upward.
+//   3. DUST    depth-graded motes drifting in the beam. Animated entirely on
+//              the GPU — zero per-frame CPU work, zero allocations.
+//   4. VIGNETTE  a DOM gradient over the canvas. Free, works at every tier,
+//              keeps the eye on the centre of frame.
+//
+// Everything fades with view distance using the same near/far as scene.fog, so
+// nothing floats disconnected from the backdrop.
+
 import * as THREE from "three";
 import { Quality } from "../core/quality.js";
-import { scene, onFrame } from "./stage.js";
+import { scene, onFrame, renderer, STAGE_FOG } from "./stage.js";
 
-/* ---------- polar grid floor ---------- */
-const grid = new THREE.Group();
-const ringMat = new THREE.LineBasicMaterial({
-  color: 0x0e5f7a, transparent: true, opacity: 0.55,
-});
-const spokeMat = new THREE.LineBasicMaterial({
-  color: 0x0a3a52, transparent: true, opacity: 0.4,
-});
+const HOLO_DISPLAY = document.body.classList.contains("holo-display");
 
-for (let r = 1; r <= 6; r++) {
-  const pts = [];
-  for (let i = 0; i <= 96; i++) {
-    const a = (i / 96) * Math.PI * 2;
-    pts.push(new THREE.Vector3(Math.cos(a) * r * 1.4, 0, Math.sin(a) * r * 1.4));
-  }
-  grid.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), ringMat));
+/* Centre of the working volume. Not a spotlight for one pedestal — the pool and
+   the cone are wide enough to cover the whole projection zone, so the viewer
+   and molecule pedestals both sit inside the light. Consumers can nudge it. */
+const FOCUS = HOLO_DISPLAY ? { x: 0.0, z: 0.45 } : { x: 0.85, z: 0.3 };
+
+const C_GRID = new THREE.Color(0x1fa8c9);
+const C_GLOW = new THREE.Color(0x4de8ff);
+
+/* ================= 1. floor plate ================= */
+const floorUniforms = {
+  uTime: { value: 0 },
+  uGrid: { value: C_GRID.clone() },
+  uGlow: { value: C_GLOW.clone() },
+  uFocus: { value: new THREE.Vector2(FOCUS.x, -FOCUS.z) }, // local XY == world (x,-z)
+  uStrength: { value: 0.55 },
+  uFog: { value: new THREE.Vector2(STAGE_FOG.near + 4.0, STAGE_FOG.far + 6.0) },
+};
+
+const FLOOR_VERT = /* glsl */ `
+varying vec2 vP;
+varying float vDist;
+void main() {
+  vP = position.xy;
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vDist = -mv.z;
+  gl_Position = projectionMatrix * mv;
 }
-for (let s = 0; s < 24; s++) {
-  const a = (s / 24) * Math.PI * 2;
-  const pts = [
-    new THREE.Vector3(Math.cos(a) * 1.4, 0, Math.sin(a) * 1.4),
-    new THREE.Vector3(Math.cos(a) * 8.4, 0, Math.sin(a) * 8.4),
-  ];
-  grid.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), spokeMat));
-}
-grid.position.y = -0.02;
-scene.add(grid);
+`;
 
-/* ---------- dust motes ---------- */
+const FLOOR_FRAG = /* glsl */ `
+uniform float uTime;
+uniform vec3 uGrid;
+uniform vec3 uGlow;
+uniform vec2 uFocus;
+uniform float uStrength;
+uniform vec2 uFog;
+varying vec2 vP;
+varying float vDist;
+
+float lineMask(float d, float w) { return 1.0 - smoothstep(w * 0.3, w, d); }
+
+void main() {
+  float r = length(vP);
+  float a = atan(vP.y, vP.x) + uTime * 0.006; // barely-there drift
+
+  // Derivative-matched width: the line is the same thickness on screen whether
+  // it is under your nose or 15 metres out, so it never fattens or aliases.
+  float aa = max(fwidth(r), 1e-4);
+  float w = max(aa * 1.7, 0.007);
+
+  float rs = 0.9;
+  float dRing = abs(fract(r / rs + 0.5) - 0.5) * rs;
+  float grid = lineMask(dRing, w) * 0.46;
+
+  float rm = 3.6;                                  // majors read as datum rings
+  float dMaj = abs(fract(r / rm + 0.5) - 0.5) * rm;
+  grid += lineMask(dMaj, w * 1.5) * 0.5;
+
+  float ss = 6.2831853 / 24.0;                     // 24 spokes, even arc width
+  float dSpoke = abs(fract(a / ss + 0.5) - 0.5) * ss * r;
+  grid += lineMask(dSpoke, w) * 0.3 * smoothstep(1.2, 3.4, r);
+
+  grid *= smoothstep(0.5, 1.4, r);                 // clear centre under the beam
+
+  // Radial falloff + a long dissolve at the rim: no hard horizon line.
+  grid *= exp(-r * 0.19) * (1.0 - smoothstep(10.5, 17.0, r));
+  grid *= 0.86 + 0.14 * sin(a - uTime * 0.09 + r * 0.11); // slow living sweep
+
+  float pd = length(vP - uFocus);
+  float pool = exp(-pd * pd * 0.11) * uStrength;   // contact glow / light pool
+  float haze = exp(-r * 0.15) * 0.10;              // plate ambience
+
+  float fog = 1.0 - smoothstep(uFog.x, uFog.y, vDist);
+  float energy = (grid * 0.62 + pool * 0.22 + haze) * fog;
+
+  vec3 col = mix(uGrid, uGlow, clamp(pool * 0.85 + grid * 0.3, 0.0, 1.0));
+  gl_FragColor = vec4(col * energy, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(18, 128),
+  new THREE.ShaderMaterial({
+    uniforms: floorUniforms,
+    vertexShader: FLOOR_VERT,
+    fragmentShader: FLOOR_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.position.y = -0.02;
+floor.renderOrder = -10;
+scene.add(floor);
+
+/* ================= 2. projection cone ================= */
+const coneUniforms = {
+  uTime: { value: 0 },
+  uColor: { value: C_GLOW.clone() },
+  uStrength: { value: 0.55 },
+};
+
+const CONE_VERT = /* glsl */ `
+varying vec3 vNormal;
+varying vec3 vView;
+varying float vH;
+varying float vA;
+void main() {
+  vNormal = normalize(normalMatrix * normal);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vView = normalize(-mv.xyz);
+  vH = uv.y;                       // 0 at the plate, 1 at the top
+  vA = uv.x;
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const CONE_FRAG = /* glsl */ `
+uniform float uTime;
+uniform vec3 uColor;
+uniform float uStrength;
+varying vec3 vNormal;
+varying vec3 vView;
+varying float vH;
+varying float vA;
+void main() {
+  float ndv = abs(dot(normalize(vNormal), normalize(vView)));
+
+  // Grazing angles look through more of the shell, so density peaks in a band
+  // just INSIDE the silhouette; feather then drives it back to zero exactly at
+  // the silhouette itself. Without the feather an open cone draws its own edge
+  // and the beam reads as a solid trapezoid instead of light.
+  float graze = pow(1.0 - ndv, 1.7);
+  float feather = smoothstep(0.0, 0.38, ndv);
+  float density = (0.28 + graze * 0.85) * feather;
+
+  float vert = pow(1.0 - clamp(vH, 0.0, 1.0), 2.6);   // dense at the plate
+  vert *= smoothstep(0.0, 0.06, vH);                  // no hard rim on the floor
+  float striate = 0.86 + 0.14 * sin(vA * 50.2655 + uTime * 0.22);
+  float breathe = 0.92 + 0.08 * sin(uTime * 0.31);
+
+  float energy = vert * density * striate * breathe * uStrength * 0.05;
+  gl_FragColor = vec4(uColor * energy, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+const cone = new THREE.Mesh(
+  new THREE.CylinderGeometry(3.5, 2.25, 4.2, 56, 1, true),
+  new THREE.ShaderMaterial({
+    uniforms: coneUniforms,
+    vertexShader: CONE_VERT,
+    fragmentShader: CONE_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  })
+);
+cone.position.set(FOCUS.x, 2.1, FOCUS.z);
+cone.renderOrder = -9;
+scene.add(cone);
+
+/* ================= 3. dust motes (GPU-animated) ================= */
+const dustUniforms = {
+  uTime: { value: 0 },
+  uPix: { value: 600 },
+  uColor: { value: C_GLOW.clone() },
+  uFog: { value: new THREE.Vector2(STAGE_FOG.near + 2.0, STAGE_FOG.far) },
+};
+
+const DUST_VERT = /* glsl */ `
+attribute vec3 aSeed;   // x phase, y rise speed, z world size
+uniform float uTime;
+uniform float uPix;
+uniform vec2 uFog;
+varying float vAlpha;
+void main() {
+  vec3 p = position;
+  p.y = mod(p.y + uTime * aSeed.y, 7.4);
+  p.x += sin(uTime * 0.11 + aSeed.x) * 0.45;
+  p.z += cos(uTime * 0.09 + aSeed.x * 1.7) * 0.45;
+
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  float dist = max(-mv.z, 0.6);
+
+  gl_PointSize = clamp(aSeed.z * uPix / dist, 1.0, 8.0);
+
+  float nearFade = smoothstep(0.9, 2.6, dist);              // no giant blobs
+  float farFade = 1.0 - smoothstep(uFog.x, uFog.y, dist);   // recede into fog
+  float band = smoothstep(0.0, 0.9, p.y) * (1.0 - smoothstep(5.2, 7.4, p.y));
+  vAlpha = nearFade * farFade * band * (0.18 + aSeed.z * 6.0);
+
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const DUST_FRAG = /* glsl */ `
+uniform vec3 uColor;
+varying float vAlpha;
+void main() {
+  float d = length(gl_PointCoord - 0.5);
+  float soft = smoothstep(0.5, 0.06, d);          // round, no square sprites
+  float core = smoothstep(0.16, 0.0, d) * 0.55;
+  float e = (soft * 0.55 + core) * vAlpha;
+  if (e <= 0.001) discard;
+  gl_FragColor = vec4(uColor * e, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
 let dust = null;
-
 function buildDust() {
-  if (dust) { scene.remove(dust); dust.geometry.dispose(); dust.material.dispose(); }
-  const count = Quality.params.particles;
+  if (dust) {
+    scene.remove(dust);
+    dust.geometry.dispose();
+    dust.material.dispose();
+    dust = null;
+  }
+  const count = Math.max(60, Quality.params.particles | 0);
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(count * 3);
-  const seed = new Float32Array(count);
+  const seed = new Float32Array(count * 3);
   for (let i = 0; i < count; i++) {
-    pos[i * 3] = (Math.random() - 0.5) * 18;
-    pos[i * 3 + 1] = Math.random() * 6;
-    pos[i * 3 + 2] = (Math.random() - 0.5) * 14 - 2;
-    seed[i] = Math.random() * Math.PI * 2;
+    // Cluster toward the working volume, sparse out at the rim.
+    const a = Math.random() * Math.PI * 2;
+    const r = Math.pow(Math.random(), 0.65) * 9.5;
+    pos[i * 3] = FOCUS.x + Math.cos(a) * r;
+    pos[i * 3 + 1] = Math.random() * 7.4;
+    pos[i * 3 + 2] = FOCUS.z + Math.sin(a) * r * 0.85 - 1.0;
+    seed[i * 3] = Math.random() * Math.PI * 2;
+    seed[i * 3 + 1] = 0.05 + Math.random() * 0.11;          // rise speed
+    seed[i * 3 + 2] = 0.006 + Math.pow(Math.random(), 2) * 0.026; // world size
   }
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-  geo.userData.seed = seed;
-  dust = new THREE.Points(geo, new THREE.PointsMaterial({
-    color: 0x4de8ff, size: 0.02, transparent: true, opacity: 0.35,
-    blending: THREE.AdditiveBlending, depthWrite: false,
+  geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 3));
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(FOCUS.x, 3.7, FOCUS.z), 16);
+  dust = new THREE.Points(geo, new THREE.ShaderMaterial({
+    uniforms: dustUniforms,
+    vertexShader: DUST_VERT,
+    fragmentShader: DUST_FRAG,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
   }));
+  dust.frustumCulled = false; // positions move in the shader
+  dust.renderOrder = -8;
   scene.add(dust);
 }
 buildDust();
-Quality.onChange(buildDust);
+
+/* ================= 4. vignette (DOM, every tier) ================= */
+(function vignette() {
+  if (document.getElementById("stage-vignette")) return;
+  const el = document.createElement("div");
+  el.id = "stage-vignette";
+  // z-index 2 == above the canvas (0) and the scanline film (1), below every
+  // glass panel (10+), so it darkens the stage without touching the UI.
+  el.style.cssText = "position:fixed;inset:0;z-index:2;pointer-events:none";
+  el.style.background =
+    "radial-gradient(ellipse 78% 68% at 50% 44%, rgba(1,4,10,0) 0%," +
+    "rgba(1,4,10,0.16) 58%, rgba(1,4,10,0.5) 82%, rgba(1,4,10,0.72) 100%)";
+  document.body.appendChild(el);
+})();
+
+/* ================= public knobs ================= */
+let strengthTarget = 0.55;
+let strength = 0.55;
+const focusTarget = new THREE.Vector2(FOCUS.x, FOCUS.z);
+
+/** Move the projection pool + cone (world XZ). Eased, never snaps. */
+export function setStageFocus(x, z) { focusTarget.set(x, z); }
+
+/** 0..1.4 — how hot the plate glows. Raise while a hologram is projecting. */
+export function setEmitterStrength(v) {
+  strengthTarget = Math.max(0, Math.min(1.4, v || 0));
+}
+
+export const stageEnvironment = { setStageFocus, setEmitterStrength };
+
+/* ================= frame ================= */
+let lastPixH = -1;
+const FOV_K = 1 / (2 * Math.tan((50 * Math.PI) / 360)); // matches camera fov 50
 
 onFrame((dt, t) => {
-  grid.rotation.y = t * 0.006;
-  if (dust) {
-    const pos = dust.geometry.attributes.position;
-    const seed = dust.geometry.userData.seed;
-    for (let i = 0; i < pos.count; i++) {
-      pos.array[i * 3 + 1] += Math.sin(t * 0.4 + seed[i]) * 0.0008 + 0.0011;
-      if (pos.array[i * 3 + 1] > 6) pos.array[i * 3 + 1] = 0;
-    }
-    pos.needsUpdate = true;
+  floorUniforms.uTime.value = t;
+  coneUniforms.uTime.value = t;
+  dustUniforms.uTime.value = t;
+
+  // gl_PointSize is in device pixels — keep motes the same apparent size at any
+  // DPR / window height. Only recomputed when the buffer actually changes.
+  const h = renderer.domElement.height;
+  if (h !== lastPixH) {
+    lastPixH = h;
+    dustUniforms.uPix.value = h * FOV_K;
   }
+
+  const k = Math.min(1, dt * 3.2); // critically-damped-feeling ease, no pops
+  strength += (strengthTarget - strength) * k;
+  floorUniforms.uStrength.value = strength;
+  coneUniforms.uStrength.value = strength;
+
+  const fx = floorUniforms.uFocus.value;
+  fx.x += (focusTarget.x - fx.x) * k;
+  fx.y += (-focusTarget.y - fx.y) * k;
+  cone.position.x += (focusTarget.x - cone.position.x) * k;
+  cone.position.z += (focusTarget.y - cone.position.z) * k;
+});
+
+Quality.onChange(() => {
+  buildDust();
+  lastPixH = -1;
 });

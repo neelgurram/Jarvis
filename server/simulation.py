@@ -308,6 +308,19 @@ class Simulation:
         # 3. LLM IDENTIFY (deep) -> defensive parse -> deterministic fallback
         spec = await self._identify(query)
 
+        # 3b. SUBJECT ECHO — say WHAT is being simulated before doing the work.
+        # If the switchboard ever picks the wrong subject, the user hears it in
+        # the first second instead of watching a full run of the wrong thing.
+        subject = spec.get("target") or "the target"
+        mat_key = (spec.get("performance") or {}).get("material_key") or ""
+        mat_name = rc.MATERIALS_DB.get(mat_key, {}).get("name", "")
+        await self._publish("simulation.subject", {
+            "subject": subject, "material_key": mat_key, "material_name": mat_name,
+        })
+        await self._speak(
+            f"Simulating {subject}" + (f", tested as {mat_name}." if mat_name else ".")
+        )
+
         # 4. BUILD + ANIMATE (real geometry via molsim)
         build = await self._build_and_animate(spec)
 
@@ -507,6 +520,14 @@ class Simulation:
 
         # kind + monomer heuristics for common asks
         heur = self._polymer_heuristic(q)
+        # A heuristic SUBJECT (e.g. the CVS/PVA recipe vs spider silk) is
+        # authoritative over an LLM guess — it is keyed off the user's own words.
+        if heur.get("subject"):
+            spec["target"] = heur["subject"]
+            spec["material_hint"] = heur.get("material_key", "")
+            if heur.get("monomer"):
+                spec["make_monomer"] = {"name": heur["monomer"], "smiles": ""}
+            spec["kind"] = heur["kind"]
         if not spec.get("kind"):
             spec["kind"] = heur["kind"]
         if not spec.get("make_monomer", {}).get("name") and heur.get("monomer"):
@@ -545,8 +566,10 @@ class Simulation:
                 import re
                 m = re.search(r"([\d.]+)\s*kg", q)
                 perf["mass_kg"] = float(m.group(1)) if m else 80.0
-            # material_key
-            mk = perf.get("material_key") or ""
+            # material_key — a heuristic subject hint (the user's own words)
+            # outranks both the LLM's pick and the generic default.
+            hint = spec.get("material_hint") or ""
+            mk = hint or perf.get("material_key") or ""
             if not rc.resolve_material(mk):
                 mk = rc.resolve_material(query) or heur.get("material_key") or "spider_dragline"
             perf["material_key"] = rc.resolve_material(mk) or "spider_dragline"
@@ -581,11 +604,21 @@ class Simulation:
     def _polymer_heuristic(q: str) -> dict:
         """Map a request to (kind, monomer, n, material_key) deterministically."""
         table = [
+            # HOUSEHOLD / DIY first: "the CVS web fluid", "the glue one", "the
+            # one I can make at home" must NEVER be silently upgraded to
+            # recombinant spider silk. This is the store-bought PVA recipe.
+            (("cvs", "walgreens", "drugstore", "pharmacy", "store-bought",
+              "store bought", "at home", "household", "diy", "pva", "glue",
+              "borax", "elmer", "slime", "homemade", "kitchen", "cheap"),
+             {"kind": "polymer", "monomer": "vinyl alcohol", "n": 24,
+              "material_key": "pva_slime",
+              "subject": "PVA glue web fluid (the store-bought recipe)"}),
             (("spider silk", "spider web", "web fluid", "dragline", "spidroin",
               "spider", "spiderman", "spider-man", "spider man", "webbing",
               "web fluid", "web-fluid", "webfluid", "web shooter"),
              {"kind": "polymer", "monomer": "glycine", "n": 24,
-              "material_key": "spider_dragline"}),
+              "material_key": "spider_dragline",
+              "subject": "spider dragline silk"}),
             (("silk", "spidroin"),
              {"kind": "polymer", "monomer": "alanine", "n": 24,
               "material_key": "spider_silk"}),

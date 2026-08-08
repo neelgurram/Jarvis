@@ -31,25 +31,25 @@ import { holoTime } from "./holo-material.js";
    projection reads as light, while the element hue stays legible. Radii scale
    the ball sizes; unknown elements fall back to carbon-like defaults. */
 const ELEMENTS = {
-  H:  { color: 0xffffff, radius: 0.31 },
+  H:  { color: 0xe6f6ff, radius: 0.31 },
   C:  { color: 0x4de8ff, radius: 0.76 },
-  N:  { color: 0x9d7cff, radius: 0.71 },
-  O:  { color: 0xff5d6c, radius: 0.66 },
-  F:  { color: 0x7dffb0, radius: 0.57 },
-  P:  { color: 0xff9a4d, radius: 1.07 },
-  S:  { color: 0xffe14d, radius: 1.05 },
-  Cl: { color: 0x7dff5d, radius: 1.02 },
-  Br: { color: 0xc06a3a, radius: 1.20 },
-  I:  { color: 0xb44dff, radius: 1.39 },
-  B:  { color: 0xffb5b5, radius: 0.84 },
-  Si: { color: 0xd9b98c, radius: 1.11 },
-  Na: { color: 0xab5cf2, radius: 1.66 },
-  K:  { color: 0x8f40d4, radius: 2.03 },
-  Ca: { color: 0x3dff00, radius: 1.76 },
-  Mg: { color: 0x8aff00, radius: 1.41 },
-  Fe: { color: 0xe06633, radius: 1.32 },
-  Zn: { color: 0x7d80b0, radius: 1.22 },
-  Cu: { color: 0xc88033, radius: 1.32 },
+  N:  { color: 0x6fa6ff, radius: 0.71 },
+  O:  { color: 0xff6b76, radius: 0.66 },
+  F:  { color: 0x58ffb1, radius: 0.57 },
+  P:  { color: 0xffb84d, radius: 1.07 },
+  S:  { color: 0xffe07a, radius: 1.05 },
+  Cl: { color: 0x8ef07a, radius: 1.02 },
+  Br: { color: 0xd08a5c, radius: 1.20 },
+  I:  { color: 0xa87cff, radius: 1.39 },
+  B:  { color: 0xffc2b8, radius: 0.84 },
+  Si: { color: 0xcfc0a0, radius: 1.11 },
+  Na: { color: 0x9d7cff, radius: 1.66 },
+  K:  { color: 0x8a6bd8, radius: 2.03 },
+  Ca: { color: 0x9fe08a, radius: 1.76 },
+  Mg: { color: 0xbde890, radius: 1.41 },
+  Fe: { color: 0xe08a5c, radius: 1.32 },
+  Zn: { color: 0x9aa6cc, radius: 1.22 },
+  Cu: { color: 0xd8994f, radius: 1.32 },
 };
 const DEFAULT_EL = { color: 0x8fd8e8, radius: 0.75 };
 
@@ -79,15 +79,30 @@ function holoColor(hex, mix = 0.42) {
 const ATOM_VERT = /* glsl */ `
 varying vec3 vNormal;
 varying vec3 vViewDir;
-varying float vWorldY;
+varying vec3 vWorldPos;
+varying float vDepth;
 void main() {
   vNormal = normalize(normalMatrix * normal);
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vViewDir = normalize(-mv.xyz);
-  vWorldY = (modelMatrix * vec4(position, 1.0)).y;
+  vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+  vDepth = -mv.z;
   gl_Position = projectionMatrix * mv;
 }
 `;
+
+/* Studio lighting rig shared by atoms + bonds: a cool key from upper-left-front,
+   a dimmer fill from lower-right, and a fresnel rim. Everything is hand-lit in
+   the shader because the stage carries no scene lights. */
+const LIGHT_RIG = /* glsl */ `
+const vec3 KEY_DIR  = vec3(-0.42, 0.80, 0.44);
+const vec3 FILL_DIR = vec3( 0.72,-0.16, 0.38);
+const vec3 SPEC_TINT = vec3(0.94, 0.99, 1.00);
+const vec3 RIM_TINT  = vec3(0.36, 0.90, 1.00);
+// far parts recede into the deep-blue air instead of stacking into neon soup
+float depthFalloff(float d) { return 1.0 - smoothstep(6.5, 9.8, d) * 0.45; }
+`;
+
 const ATOM_FRAG = /* glsl */ `
 uniform vec3 uColor;
 uniform float uTime;
@@ -95,15 +110,37 @@ uniform float uBoost;
 uniform float uFlash;
 varying vec3 vNormal;
 varying vec3 vViewDir;
-varying float vWorldY;
+varying vec3 vWorldPos;
+varying float vDepth;
+${LIGHT_RIG}
 void main() {
-  float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 2.2);
-  float scan = smoothstep(0.0, 0.14, 0.14 - abs(fract(vWorldY * 0.6 - uTime * 0.15) - 0.5) * 0.28);
-  // solid-ish core so atoms read as balls, plus fresnel rim + cyan glow
-  float body = 0.42 + fres * 0.9 + scan * 0.35;
-  float a = clamp(0.55 + fres * 0.4 + scan * 0.08 + uFlash, 0.0, 1.0);
-  vec3 col = uColor * body + vec3(0.30, 0.90, 1.0) * (fres * 0.35 + uFlash);
-  gl_FragColor = vec4(col * (1.0 + uBoost), a * (1.0 + uBoost * 0.6));
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewDir);
+  vec3 L = normalize(KEY_DIR);
+  vec3 F = normalize(FILL_DIR);
+
+  float diff  = max(dot(N, L), 0.0);
+  float fill  = max(dot(N, F), 0.0);
+  float fres  = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+
+  // tight glossy pop + a broad cool sheen — this is what sells "glass ball"
+  float spec  = pow(max(dot(N, normalize(L + V)), 0.0), 72.0);
+  float sheen = pow(max(dot(N, normalize(F + V)), 0.0), 14.0);
+
+  // barely-there interior scan keeps it a projection, not a plastic toy
+  float scan = (0.5 + 0.5 * sin(vWorldPos.y * 22.0 - uTime * 1.4)) * 0.05;
+
+  vec3 body  = uColor * (0.17 + diff * 0.74 + fill * 0.20 + scan);
+  vec3 rim   = mix(uColor, RIM_TINT, 0.70) * fres * 0.72;
+  vec3 gloss = SPEC_TINT * spec * 1.25 + RIM_TINT * sheen * 0.14;
+
+  vec3 col = (body + rim + gloss) * depthFalloff(vDepth);
+  col += RIM_TINT * uFlash * 0.85;
+  // selection reads as a brighter RIM, never a blown-out white ball
+  col += mix(uColor, RIM_TINT, 0.55) * uBoost * (0.22 + fres * 0.95);
+
+  float a = clamp(0.82 + fres * 0.16 + spec * 0.5 + uFlash * 0.3, 0.0, 1.0);
+  gl_FragColor = vec4(col, a);
 }
 `;
 
@@ -124,27 +161,48 @@ function atomMaterial(hex) {
   });
 }
 
+/* Bonds: a cylinder shaded as a capsule — bright core spine down the middle
+   (where the surface faces the camera), soft falloff to the silhouette, plus a
+   thin specular streak. Ends are always buried inside the atom spheres, so the
+   open cylinder reads as a rounded rod. */
 const BOND_FRAG = /* glsl */ `
 uniform vec3 uColor;
 uniform float uTime;
 uniform float uFlash;
+uniform float uBoost;
 varying vec3 vNormal;
 varying vec3 vViewDir;
-varying float vWorldY;
+varying vec3 vWorldPos;
+varying float vDepth;
+${LIGHT_RIG}
 void main() {
-  float fres = pow(1.0 - abs(dot(normalize(vNormal), normalize(vViewDir))), 1.6);
-  float scan = smoothstep(0.0, 0.16, 0.16 - abs(fract(vWorldY * 0.7 - uTime * 0.2) - 0.5) * 0.3);
-  vec3 col = uColor * (0.5 + fres * 0.9 + scan * 0.5) + vec3(0.3, 0.9, 1.0) * uFlash;
-  float a = clamp(0.5 + fres * 0.4 + uFlash, 0.0, 1.0);
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewDir);
+  vec3 L = normalize(KEY_DIR);
+
+  float facing = max(dot(N, V), 0.0);
+  float core   = pow(facing, 1.5);            // bright spine
+  float edge   = pow(1.0 - facing, 2.6);      // dark silhouette shoulder
+  float diff   = max(dot(N, L), 0.0);
+  float streak = pow(max(dot(N, normalize(L + V)), 0.0), 34.0);
+
+  vec3 body = uColor * (0.14 + core * 0.52 + diff * 0.30);
+  vec3 col  = body + SPEC_TINT * streak * 0.55 + RIM_TINT * edge * 0.10;
+  col *= depthFalloff(vDepth);
+  col += RIM_TINT * uFlash * 0.9;
+  col += RIM_TINT * uBoost * 0.25;
+
+  float a = clamp(0.62 + core * 0.30 + uFlash * 0.4, 0.0, 1.0);
   gl_FragColor = vec4(col, a);
 }
 `;
-function bondMaterial(hex = 0x8fe8ff) {
+function bondMaterial(hex = 0x9ceaff) {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: holoColor(hex, 0.55) },
+      uColor: { value: holoColor(hex, 0.5) },
       uTime: holoTime,
       uFlash: { value: 0 },
+      uBoost: { value: 0 },
     },
     vertexShader: ATOM_VERT,
     fragmentShader: BOND_FRAG,
@@ -170,10 +228,52 @@ root.position.copy(PEDESTAL);
 root.visible = false;
 scene.add(root);
 
+/* ---------- pedestal: emitter rings + contact shadow + light pool ----------
+   A subject that floats over nothing looks like a screensaver. The pool of
+   light plus the darker occlusion disc give the molecule weight on the plinth. */
+
+// Radial falloff sprite texture, generated once (no asset pipeline on this box).
+function radialTexture(stops) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  for (const [t, col] of stops) grd.addColorStop(t, col);
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function discMesh(tex, size, opacity, blending, renderOrder, y) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity, blending,
+      depthWrite: false, side: THREE.DoubleSide,
+    })
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = y;
+  m.scale.setScalar(size);
+  m.renderOrder = renderOrder;
+  return m;
+}
+
+const GLOW_TEX = radialTexture([
+  [0.0, "rgba(150,240,255,0.95)"], [0.28, "rgba(77,232,255,0.42)"],
+  [0.62, "rgba(31,168,201,0.13)"], [1.0, "rgba(0,0,0,0)"],
+]);
+const SHADOW_TEX = radialTexture([
+  [0.0, "rgba(1,4,10,0.92)"], [0.45, "rgba(1,4,10,0.5)"],
+  [1.0, "rgba(1,4,10,0)"],
+]);
+
 // emitter rings (match the viewer's pedestal so it feels like the same stage)
-for (const [r, op] of [[1.5, 0.5], [1.28, 0.25], [1.05, 0.15]]) {
+for (const [r, op, w] of [[1.5, 0.42, 0.014], [1.28, 0.2, 0.010], [1.05, 0.12, 0.008]]) {
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(r - 0.02, r, 72),
+    new THREE.RingGeometry(r - w, r, 96),
     new THREE.MeshBasicMaterial({
       color: 0x4de8ff, transparent: true, opacity: op,
       blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
@@ -181,8 +281,13 @@ for (const [r, op] of [[1.5, 0.5], [1.28, 0.25], [1.05, 0.15]]) {
   );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.012;
+  ring.renderOrder = -4;
   root.add(ring);
 }
+
+const contactShadow = discMesh(SHADOW_TEX, 2.0, 0.85, THREE.NormalBlending, -3, 0.014);
+const contactGlow = discMesh(GLOW_TEX, 2.6, 0.85, THREE.AdditiveBlending, -2, 0.016);
+root.add(contactShadow, contactGlow);
 
 const mount = new THREE.Group();      // the whole molecule; spins + scales
 mount.position.copy(MOUNT_HOME);
@@ -212,10 +317,53 @@ const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
 
 /* ---------- geometry helpers (shared, cheap) ---------- */
-const SPHERE_GEO = new THREE.SphereGeometry(1, 20, 14);       // unit; scaled per atom
-const BOND_GEO = new THREE.CylinderGeometry(1, 1, 1, 12, 1, true); // unit; scaled per bond
+const SPHERE_GEO = new THREE.SphereGeometry(1, 32, 22);       // unit; scaled per atom
+const BOND_GEO = new THREE.CylinderGeometry(1, 1, 1, 20, 1, true); // unit; scaled per bond
+
+/* ---------- selection marker ----------
+   A clean camera-facing highlight ring around the picked atom. Far better read
+   than blowing the ball out to white, and it survives bloom. */
+const selRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.88, 1.0, 72),
+  new THREE.MeshBasicMaterial({
+    color: 0x7cebff, transparent: true, opacity: 0.9,
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+    side: THREE.DoubleSide,
+  })
+);
+selRing.renderOrder = 6;
+selRing.visible = false;
+molGroup.add(selRing);
+
+const selHalo = new THREE.Mesh(
+  new THREE.RingGeometry(1.02, 1.30, 72),
+  new THREE.MeshBasicMaterial({
+    color: 0x4de8ff, transparent: true, opacity: 0.14,
+    blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false,
+    side: THREE.DoubleSide,
+  })
+);
+selHalo.renderOrder = 5;
+selHalo.visible = false;
+molGroup.add(selHalo);
+
+function updateSelRing(t) {
+  const on = !!selected;
+  selRing.visible = selHalo.visible = on;
+  if (!on) return;
+  const r = (selected.userData.atom?.radius || 0.2) * 2.05;
+  const pulse = 1 + Math.sin(t * 2.4) * 0.035;
+  molGroup.getWorldQuaternion(_q2).invert();
+  for (const ring of [selRing, selHalo]) {
+    ring.position.copy(selected.position);
+    ring.quaternion.copy(_q2).multiply(camera.quaternion);
+    ring.scale.setScalar(r * pulse);
+  }
+  selRing.material.opacity = 0.75 + Math.sin(t * 2.4) * 0.15;
+}
 
 function disposeMol() {
   for (const a of atoms) {
@@ -227,10 +375,14 @@ function disposeMol() {
   for (const b of bonds) {
     for (const c of b.cyls) c.material?.dispose?.();
   }
-  while (molGroup.children.length) molGroup.remove(molGroup.children[0]);
+  // keep the persistent selection markers; drop everything else
+  for (const c of [...molGroup.children]) {
+    if (c !== selRing && c !== selHalo) molGroup.remove(c);
+  }
   atoms = [];
   bonds = [];
   hovered = selected = null;
+  selRing.visible = selHalo.visible = false;
   hideTip();
 }
 
@@ -276,19 +428,10 @@ function buildMolecule(payload) {
     const sphere = new THREE.Mesh(SPHERE_GEO, mat);
     sphere.scale.setScalar(rWorld);
     sphere.position.copy(p);
-    // faint edge shimmer so balls read as schematic too
-    const edges = new THREE.LineSegments(
-      new THREE.EdgesGeometry(SPHERE_GEO, 24),
-      new THREE.LineBasicMaterial({
-        color: holoColor(a.el.color, 0.3), transparent: true, opacity: 0.28,
-        blending: THREE.AdditiveBlending, depthWrite: false,
-      })
-    );
-    sphere.add(edges);
-    sphere.userData.atom = { sym: a.sym, index: i };
+    sphere.userData.atom = { sym: a.sym, index: i, radius: rWorld };
     molGroup.add(sphere);
     atoms.push({
-      el: a.el, sym: a.sym, sphere, index: i,
+      el: a.el, sym: a.sym, sphere, index: i, radius: rWorld,
       home: p.clone(),        // fit-scaled equilibrium position
       base: p.clone(),        // scratch used by animations
     });
@@ -315,9 +458,16 @@ function buildMolecule(payload) {
   // long axis (for "stress") via crude PCA of the two farthest atoms
   computeLongAxis(scaledPos);
 
+  // footprint drives the contact shadow / light pool on the plinth
+  footprint = 0.5;
+  for (const a of atoms) {
+    footprint = Math.max(footprint, Math.hypot(a.home.x, a.home.z) + a.radius);
+  }
+
   layoutBonds();
   return true;
 }
+let footprint = 1.2;
 
 /** Fallback bonding when no bonds given: connect atoms closer than the sum of
  *  covalent radii * 1.3 (in fit-scaled space). Keeps the visual honest-ish
@@ -367,13 +517,12 @@ function layoutBonds() {
     const off = _tmpOff.set(0, 0, 1).cross(_v2);
     if (off.lengthSq() < 1e-6) off.set(1, 0, 0);
     off.normalize();
-    const gap = 0.055;
-    const rad = b.order === 1 ? 0.045 : 0.032;
+    // clean, even offsets: a double bond is two rails, a triple is three
+    const rad = b.order === 1 ? 0.052 : b.order === 2 ? 0.036 : 0.030;
+    const gap = b.order === 2 ? rad * 2.5 : rad * 2.6;
     b.cyls.forEach((cyl, k) => {
       cyl.visible = true;
-      let shift = 0;
-      if (b.order === 2) shift = (k === 0 ? -0.5 : 0.5) * gap * 2;
-      else if (b.order === 3) shift = (k - 1) * gap * 1.6;
+      const shift = b.order === 1 ? 0 : (k - (b.order - 1) * 0.5) * gap;
       cyl.scale.set(rad, len, rad);
       cyl.quaternion.copy(_q);
       cyl.position.copy(a.sphere.position).addScaledVector(_v2, len * 0.5)
@@ -651,16 +800,29 @@ function setBoost(sphere, v) {
   if (sphere?.material?.uniforms?.uBoost) sphere.material.uniforms.uBoost.value = v;
 }
 
+/** Light up the bonds that touch the selected atom — reads as "this connection". */
+function highlightBondsOf(mesh) {
+  const idx = mesh?.userData?.atom?.index;
+  for (const b of bonds) {
+    const on = idx != null && (b.i === idx || b.j === idx) ? 0.9 : 0;
+    for (const cyl of b.cyls) {
+      if (cyl.material?.uniforms?.uBoost) cyl.material.uniforms.uBoost.value = on;
+    }
+  }
+}
+
 function onHover(e) {
   if (!root.visible || !atoms.length) return;
   const mesh = pickAtom(e.clientX, e.clientY);
   if (hovered && hovered !== mesh && hovered !== selected) setBoost(hovered, 0);
   hovered = mesh;
   if (mesh) {
-    if (mesh !== selected) setBoost(mesh, 0.5);
+    if (mesh !== selected) setBoost(mesh, 0.38);
+    canvas.style.cursor = "pointer";
     const info = mesh.userData.atom;
-    showTip(`${info.sym} · #${info.index}`, e.clientX, e.clientY - 16);
+    showTip(`${info.sym}<b>${info.index}</b>`, e.clientX, e.clientY - 16);
   } else {
+    canvas.style.cursor = "";
     hideTip();
   }
 }
@@ -670,10 +832,13 @@ function onClick(e) {
   const mesh = pickAtom(e.clientX, e.clientY);
   if (selected && selected !== mesh) setBoost(selected, 0);
   selected = mesh;
+  highlightBondsOf(mesh);
   if (mesh) {
-    setBoost(mesh, 1);
+    setBoost(mesh, 0.85);
     const info = mesh.userData.atom;
-    showTip(`${info.sym} · index ${info.index}`, e.clientX, e.clientY - 16);
+    showTip(`${info.sym}<b>${info.index}</b>`, e.clientX, e.clientY - 16);
+  } else {
+    hideTip();
   }
 }
 
@@ -710,36 +875,71 @@ if (!styleEl) {
   styleEl.textContent = `
     .molsim-tip {
       position: absolute; transform: translate(-50%, -100%); pointer-events: none;
-      font-family: var(--f-mono, monospace); font-size: 11px; letter-spacing: 2px;
-      color: var(--cyan-200, #aee8ff); text-shadow: 0 0 8px var(--a-glow, #4de8ff);
-      padding: 3px 9px; border: 1px solid var(--a-border, rgba(77,232,255,.4));
-      border-radius: 3px; background: rgba(4,16,31,0.78); white-space: nowrap; z-index: 40;
+      font-family: var(--f-mono, monospace); font-size: 10.5px; letter-spacing: 1.6px;
+      color: var(--cyan-100, #eafcff); padding: 3px 9px 3px 10px;
+      border: 1px solid rgba(77,232,255,.34); border-radius: 4px;
+      background: rgba(3,12,24,0.72); backdrop-filter: blur(7px) saturate(1.15);
+      -webkit-backdrop-filter: blur(7px) saturate(1.15);
+      box-shadow: 0 2px 14px rgba(0,0,0,.5), 0 0 0 1px rgba(0,0,0,.25);
+      white-space: nowrap; z-index: 40;
+      animation: molsim-fade .16s var(--ease-holo, ease-out);
     }
+    .molsim-tip b { color: var(--cyan-400, #4de8ff); font-weight: 400; margin-left: 3px; opacity: .85; }
+    @keyframes molsim-fade { from { opacity: 0; transform: translate(-50%, -92%); } }
+
     .molsim-strip {
       position: absolute; left: 50%; transform: translateX(-50%);
-      bottom: 90px; display: flex; align-items: center; gap: 10px;
-      padding: 8px 12px; border: 1px solid var(--a-border, rgba(77,232,255,.4));
-      border-radius: 8px; background: rgba(4,16,31,0.7);
-      backdrop-filter: blur(8px); z-index: 41; pointer-events: auto;
-      font-family: var(--f-mono, monospace);
+      bottom: 90px; display: flex; flex-direction: column; align-items: center; gap: 8px;
+      padding: 9px 14px 10px; border: 1px solid rgba(77,232,255,.28); border-radius: 10px;
+      background: linear-gradient(180deg, rgba(9,26,44,.80), rgba(3,12,24,.86));
+      backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      box-shadow: 0 10px 34px rgba(0,0,0,.55), inset 0 1px 0 rgba(124,235,255,.14);
+      z-index: 41; pointer-events: auto; font-family: var(--f-mono, monospace);
+      max-width: min(760px, 92vw);
     }
     .molsim-strip.holo { bottom: 40px; }
+    .molsim-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .molsim-sep { width: 1px; height: 16px; background: rgba(77,232,255,.2); }
     .molsim-strip button {
       font-family: var(--f-mono, monospace); font-size: 10px; letter-spacing: 2px;
-      color: var(--cyan-200, #aee8ff); background: rgba(2,10,20,.6);
-      border: 1px solid var(--a-border, rgba(77,232,255,.4)); border-radius: 4px;
-      padding: 5px 10px; cursor: pointer;
+      color: var(--cyan-200, #bff4ff); background: rgba(77,232,255,.05);
+      border: 1px solid rgba(77,232,255,.26); border-radius: 5px;
+      padding: 5px 11px; cursor: pointer;
+      transition: background .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease;
     }
-    .molsim-strip button:hover { background: rgba(77,232,255,.18); }
-    .molsim-strip button.active { background: rgba(77,232,255,.28); color: #fff; }
-    .molsim-strip button:disabled { opacity: .35; cursor: default; }
+    .molsim-strip button:hover {
+      background: rgba(77,232,255,.14); border-color: rgba(77,232,255,.55);
+      color: var(--cyan-100, #eafcff); box-shadow: 0 0 14px rgba(77,232,255,.18);
+    }
+    .molsim-strip button:active { transform: translateY(1px); }
+    .molsim-strip button.active {
+      background: rgba(77,232,255,.2); border-color: var(--cyan-400, #4de8ff);
+      color: #eafcff; box-shadow: inset 0 0 12px rgba(77,232,255,.18);
+    }
+    .molsim-strip button:disabled { opacity: .3; cursor: default; box-shadow: none; }
+    .molsim-strip button:disabled:hover { background: rgba(77,232,255,.05); border-color: rgba(77,232,255,.26); }
     .molsim-label {
-      color: var(--cyan-300, #7cebff); font-size: 11px; letter-spacing: 3px;
-      max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      color: var(--cyan-300, #7cebff); font-size: 10.5px; letter-spacing: 3.4px;
+      max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      text-shadow: 0 0 12px rgba(77,232,255,.35);
     }
-    .molsim-legend { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; max-width: 260px; }
-    .molsim-legend .le { display: flex; align-items: center; gap: 4px; font-size: 10px; color: var(--text-dim, #8fb8cc); }
-    .molsim-legend .dot { width: 10px; height: 10px; border-radius: 50%; box-shadow: 0 0 6px currentColor; }
+    .molsim-legend {
+      display: flex; align-items: center; gap: 5px; flex-wrap: wrap;
+      justify-content: center; max-width: 100%;
+    }
+    .molsim-legend .le {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 10px; letter-spacing: 1.4px; color: var(--cyan-200, #bff4ff);
+      padding: 2px 7px 2px 5px; border-radius: 20px;
+      border: 1px solid rgba(77,232,255,.16); background: rgba(77,232,255,.045);
+    }
+    .molsim-legend .le n { color: var(--text-dim, #7fb4c9); font-size: 9px; letter-spacing: .5px; }
+    .molsim-legend .dot {
+      width: 11px; height: 11px; border-radius: 50%; flex: 0 0 auto;
+      background: radial-gradient(circle at 33% 27%,
+        rgba(255,255,255,.92) 0%, var(--c) 46%, rgba(2,10,20,.75) 100%);
+      box-shadow: 0 0 7px var(--c), inset 0 0 3px rgba(255,255,255,.4);
+    }
   `;
   document.head.appendChild(styleEl);
 }
@@ -748,8 +948,11 @@ const tip = document.createElement("div");
 tip.className = "molsim-tip";
 tip.style.display = "none";
 calloutLayer.appendChild(tip);
-function showTip(text, x, y) {
-  tip.textContent = text; tip.style.left = x + "px"; tip.style.top = y + "px";
+function showTip(html, x, y) {
+  if (tip.innerHTML !== html) tip.innerHTML = html;
+  // keep the chip on-screen even when the atom sits near an edge
+  tip.style.left = Math.max(46, Math.min(innerWidth - 46, x)) + "px";
+  tip.style.top = Math.max(26, Math.min(innerHeight - 12, y)) + "px";
   tip.style.display = "block";
 }
 function hideTip() { tip.style.display = "none"; }
@@ -760,11 +963,14 @@ function ensureControls() {
   strip = document.createElement("div");
   strip.className = "molsim-strip" + (HOLO_DISPLAY ? " holo" : "");
   strip.innerHTML = `
-    <span class="molsim-label" id="molsim-label">MOLECULE</span>
-    <button id="molsim-spin" class="active">SPIN</button>
-    <button id="molsim-replay">REPLAY</button>
-    <div class="molsim-legend" id="molsim-legend"></div>
-    <button id="molsim-close">CLOSE</button>`;
+    <div class="molsim-row">
+      <span class="molsim-label" id="molsim-label">MOLECULE</span>
+      <span class="molsim-sep"></span>
+      <button id="molsim-spin" class="active">SPIN</button>
+      <button id="molsim-replay">REPLAY</button>
+      <button id="molsim-close">CLOSE</button>
+    </div>
+    <div class="molsim-legend" id="molsim-legend"></div>`;
   calloutLayer.appendChild(strip);
   spinBtn = strip.querySelector("#molsim-spin");
   labelEl = strip.querySelector("#molsim-label");
@@ -782,20 +988,26 @@ function syncControls() {
   if (replayBtn) replayBtn.disabled = !animMode;
 }
 
+/** Element legend: one sphere-shaded chip per element, with an atom count.
+ *  Ordered by abundance so the backbone element leads. */
 function buildLegend() {
   if (!legendEl) return;
   legendEl.innerHTML = "";
-  const seen = new Map(); // sym -> color hex string
+  const seen = new Map(); // sym -> { col, n }
   for (const a of atoms) {
-    if (seen.has(a.sym)) continue;
-    seen.set(a.sym, "#" + holoColor(a.el.color, 0.15).getHexString());
+    const e = seen.get(a.sym);
+    if (e) { e.n++; continue; }
+    seen.set(a.sym, { col: "#" + holoColor(a.el.color, 0.15).getHexString(), n: 1 });
   }
-  for (const [sym, col] of seen) {
+  const rows = [...seen.entries()].sort((x, y) => y[1].n - x[1].n).slice(0, 12);
+  for (const [sym, e] of rows) {
     const le = document.createElement("span");
     le.className = "le";
-    le.innerHTML = `<span class="dot" style="background:${col};color:${col}"></span>${sym}`;
+    le.style.setProperty("--c", e.col);
+    le.innerHTML = `<span class="dot"></span>${sym}<n>${e.n}</n>`;
     legendEl.appendChild(le);
   }
+  legendEl.style.display = rows.length ? "flex" : "none";
 }
 
 /* ---------- frame loop ---------- */
@@ -806,7 +1018,15 @@ onFrame((dt, t) => {
   scaleSpring.update(dt);
   const s = appearSpring.value * scaleSpring.value;
   mount.scale.setScalar(Math.max(0.001, s));
-  if (spin && !dragging) mount.rotation.y += dt * 0.28;
+  if (spin && !dragging) mount.rotation.y += dt * 0.22;
+
+  // ground the subject: shadow tracks the footprint, pool breathes slowly
+  const foot = Math.max(0.35, footprint * s);
+  const breathe = 1 + Math.sin(t * 0.7) * 0.02;
+  contactShadow.scale.setScalar(foot * 1.75);
+  contactGlow.scale.setScalar(foot * 2.5 * breathe);
+  contactShadow.material.opacity = 0.8 * appearSpring.value;
+  contactGlow.material.opacity = (0.55 + Math.sin(t * 0.7) * 0.05) * appearSpring.value;
 
   // animation drives atom positions; otherwise they rest at home
   if (animPlaying && animMode === "assemble") stepAssemble(dt);
@@ -827,13 +1047,15 @@ onFrame((dt, t) => {
     layoutBonds();
   }
 
+  updateSelRing(t);
+
   // keep tooltip pinned to the selected atom in 3D
   if (selected && tip.style.display === "block" && selected === (hovered || selected)) {
     selected.getWorldPosition(_v).project(camera);
     if (_v.z < 1) {
       const x = (_v.x * 0.5 + 0.5) * innerWidth;
       const y = (-_v.y * 0.5 + 0.5) * innerHeight;
-      showTip(tip.textContent, x, y - 18);
+      showTip(tip.innerHTML, x, y - 18);
     }
   }
 });

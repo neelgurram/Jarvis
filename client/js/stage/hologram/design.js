@@ -30,7 +30,118 @@ import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
 import { Spring } from "../../core/spring.js";
 import { scene, camera, onFrame, raycast, lookTarget } from "../stage.js";
-import { holoSurface, holoEdges, holoTime, setBoost } from "./holo-material.js";
+import { holoEdges, holoTime } from "./holo-material.js";
+
+/* ---------- engineered-part material ----------------------------------------
+   Design parts must read as MACHINED COMPONENTS, not neon wireframe: a
+   translucent solid core (depth-writing, so parts occlude each other), a
+   studio key/fill rig, a crisp bevel band just inside the silhouette, and a
+   tight specular. Same uniform contract as holo-material (uColor/uTime/uBoost)
+   so any external highlight code keeps working. */
+const PART_VERT = /* glsl */ `
+varying vec3 vNormal;
+varying vec3 vViewDir;
+varying vec3 vWorldPos;
+varying float vDepth;
+void main() {
+  vNormal = normalize(normalMatrix * normal);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vViewDir = normalize(-mv.xyz);
+  vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+  vDepth = -mv.z;
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
+const PART_FRAG = /* glsl */ `
+uniform vec3 uColor;
+uniform float uTime;
+uniform float uBoost;
+uniform float uAlpha;
+varying vec3 vNormal;
+varying vec3 vViewDir;
+varying vec3 vWorldPos;
+varying float vDepth;
+
+const vec3 KEY_DIR  = vec3(-0.42, 0.80, 0.44);
+const vec3 FILL_DIR = vec3( 0.72,-0.16, 0.38);
+const vec3 SPEC_TINT = vec3(0.94, 0.99, 1.00);
+const vec3 RIM_TINT  = vec3(0.36, 0.90, 1.00);
+
+void main() {
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(vViewDir);
+  vec3 L = normalize(KEY_DIR);
+  vec3 F = normalize(FILL_DIR);
+
+  float diff = max(dot(N, L), 0.0);
+  float fill = max(dot(N, F), 0.0);
+  float fres = pow(1.0 - max(dot(N, V), 0.0), 2.6);
+  float spec = pow(max(dot(N, normalize(L + V)), 0.0), 44.0);
+  // machined bevel: a bright band just inside the silhouette
+  float bevel = smoothstep(0.52, 0.94, fres);
+
+  // slow build-line sweep — a projection tell, kept almost subliminal
+  float scan = (0.5 + 0.5 * sin(vWorldPos.y * 9.0 - uTime * 0.9)) * 0.045;
+
+  vec3 body = uColor * (0.12 + diff * 0.64 + fill * 0.17 + scan);
+  vec3 rim  = mix(uColor, RIM_TINT, 0.62) * fres * 0.50;
+  vec3 col  = body + rim + SPEC_TINT * spec * 0.55 + RIM_TINT * bevel * 0.28;
+
+  // depth recession keeps far internals from crowding the read
+  col *= 1.0 - smoothstep(6.4, 9.8, vDepth) * 0.45;
+  col += mix(uColor, RIM_TINT, 0.5) * uBoost * (0.16 + fres * 0.85);
+
+  float a = clamp(uAlpha + fres * 0.26 + spec * 0.35 + uBoost * 0.14, 0.0, 1.0);
+  gl_FragColor = vec4(col, a);
+}
+`;
+
+function partMaterial(colorHex, alpha) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(colorHex) },
+      uTime: holoTime,
+      uBoost: { value: 0 },
+      uAlpha: { value: alpha },
+    },
+    vertexShader: PART_VERT,
+    fragmentShader: PART_FRAG,
+    transparent: true,
+    blending: THREE.NormalBlending,
+    depthWrite: true,
+    side: THREE.FrontSide,
+  });
+}
+
+function setBoost(mesh, boost) {
+  if (mesh?.material?.uniforms?.uBoost) mesh.material.uniforms.uBoost.value = boost;
+  const line = mesh?.children.find((c) => c.isLineSegments);
+  if (line) line.material.opacity = (line.userData.baseOpacity ?? 0.4) + boost * 0.5;
+}
+
+/* ---------- materials palette: what KIND of part is this? -------------------
+   Cyan family carries structure / motion / signal; amber is reserved for
+   energy + heat, never decoration. */
+const ROLES = [
+  { id: "thermal", color: 0xffb84d, edge: 0xffd48a, alpha: 0.46, label: "ENERGY / HEAT",
+    re: /fuel|combust|burner|ignit|thermal|heat|coolant|radiator|exhaust|turbine|nozzle|reactor|battery|cell|capacit|power|magnet|coil|arc|laser|plasma|energy/i },
+  { id: "moving", color: 0x7cebff, edge: 0xbff4ff, alpha: 0.62, label: "MOVING",
+    re: /rotor|shaft|gear|bearing|blade|piston|cam|linkage|hinge|joint|wheel|prop|impeller|actuator|servo|motor|spring|arm|axle|screw|drive/i },
+  { id: "fluid", color: 0xa5eeff, edge: 0xeafcff, alpha: 0.30, label: "FLUID / FLOW",
+    re: /duct|pipe|hose|tube|manifold|intake|plenum|valve|pump|tank|reservoir|line|channel|port|flow|air|water|oil|hydraulic/i },
+  { id: "signal", color: 0x4de8ff, edge: 0x9cf0ff, alpha: 0.58, label: "CONTROL",
+    re: /board|pcb|chip|sensor|circuit|wire|cable|controller|processor|antenna|module|electron|logic|display|led/i },
+  { id: "structure", color: 0x2596b6, edge: 0x6fd6ee, alpha: 0.52, label: "STRUCTURE",
+    re: /frame|chassis|housing|shell|case|mount|bracket|plate|body|base|rail|support|panel|cover|enclosure|ring|flange|hub|wall|deck/i },
+];
+const DEFAULT_ROLE = { id: "structure", color: 0x2596b6, edge: 0x6fd6ee, alpha: 0.52, label: "STRUCTURE" };
+
+function roleFor(spec) {
+  const hay = `${spec?.group || ""} ${spec?.name || ""} ${spec?.function || spec?.blurb || ""}`;
+  for (const r of ROLES) if (r.re.test(hay)) return r;
+  return DEFAULT_ROLE;
+}
 
 /* ---------- stage placement (mirrors molecule.js pedestal) ---------- */
 const HOLO_DISPLAY = document.body.classList.contains("holo-display");
@@ -46,9 +157,9 @@ root.visible = false;
 scene.add(root);
 
 // emitter rings — same pedestal signature as viewer.js / molecule.js
-for (const [r, op] of [[1.5, 0.5], [1.28, 0.25], [1.05, 0.15]]) {
+for (const [r, op, w] of [[1.5, 0.42, 0.014], [1.28, 0.2, 0.010], [1.05, 0.12, 0.008]]) {
   const ring = new THREE.Mesh(
-    new THREE.RingGeometry(r - 0.02, r, 72),
+    new THREE.RingGeometry(r - w, r, 96),
     new THREE.MeshBasicMaterial({
       color: 0x4de8ff, transparent: true, opacity: op,
       blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
@@ -56,8 +167,47 @@ for (const [r, op] of [[1.5, 0.5], [1.28, 0.25], [1.05, 0.15]]) {
   );
   ring.rotation.x = -Math.PI / 2;
   ring.position.y = 0.012;
+  ring.renderOrder = -4;
   root.add(ring);
 }
+
+/* ---------- contact shadow + light pool (gives the device weight) ---------- */
+function radialTexture(stops) {
+  const c = document.createElement("canvas");
+  c.width = c.height = 256;
+  const g = c.getContext("2d");
+  const grd = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+  for (const [t, col] of stops) grd.addColorStop(t, col);
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 256, 256);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+function discMesh(tex, size, opacity, blending, renderOrder, y) {
+  const m = new THREE.Mesh(
+    new THREE.PlaneGeometry(1, 1),
+    new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity, blending,
+      depthWrite: false, side: THREE.DoubleSide,
+    })
+  );
+  m.rotation.x = -Math.PI / 2;
+  m.position.y = y;
+  m.scale.setScalar(size);
+  m.renderOrder = renderOrder;
+  return m;
+}
+const contactShadow = discMesh(
+  radialTexture([[0, "rgba(1,4,10,0.92)"], [0.45, "rgba(1,4,10,0.5)"], [1, "rgba(1,4,10,0)"]]),
+  2.0, 0.82, THREE.NormalBlending, -3, 0.014);
+const contactGlow = discMesh(
+  radialTexture([
+    [0, "rgba(150,240,255,0.95)"], [0.28, "rgba(77,232,255,0.42)"],
+    [0.62, "rgba(31,168,201,0.13)"], [1, "rgba(0,0,0,0)"],
+  ]),
+  2.6, 0.8, THREE.AdditiveBlending, -2, 0.016);
+root.add(contactShadow, contactGlow);
 
 const mount = new THREE.Group();      // the whole device; spins + scales
 mount.position.copy(MOUNT_HOME);
@@ -140,28 +290,35 @@ function makeGeometry(shape, size) {
   }
 }
 
-/* ---------- part colour: designer hint blended toward holo cyan ---------- */
-const CYAN = new THREE.Color(0x4de8ff);
-function partColor(hex) {
-  let c;
+/* ---------- part colour: role palette, nudged by any designer hint -------
+   A designer-supplied colour is respected but pulled into the role's family so
+   the assembly never turns into a rainbow. */
+function partColor(role, hex) {
+  const base = new THREE.Color(role.color);
+  if (hex == null) return base;
   try {
-    c = hex == null ? CYAN.clone() : new THREE.Color(hex);
+    return new THREE.Color(hex).lerp(base, 0.62);
   } catch {
-    c = CYAN.clone();
+    return base;
   }
-  return "#" + c.lerp(CYAN, 0.35).getHexString();
 }
 
-/* ---------- build one part (holo material + edge overlay + metadata) ------ */
+/* ---------- build one part (solid material + edge overlay + metadata) ----- */
 function buildPart(spec, index) {
   const geo = makeGeometry(spec.shape, spec.size);
   if (!geo) {
     console.info(`[design] skipping part "${spec?.name || spec?.id || index}" — unknown shape "${spec?.shape}"`);
     return null;
   }
-  const colorHex = partColor(spec.color);
-  const mesh = new THREE.Mesh(geo, holoSurface(colorHex));
-  mesh.add(holoEdges(geo, 0x7cebff, 0.5));
+  const role = roleFor(spec);
+  const color = partColor(role, spec.color);
+  const mesh = new THREE.Mesh(geo, partMaterial(color, role.alpha));
+
+  // crisp machined edges — hard creases only, so curved parts stay clean
+  const edges = holoEdges(geo, role.edge, 0.4);
+  edges.userData.baseOpacity = 0.4;
+  edges.renderOrder = 1;
+  mesh.add(edges);
 
   const p = arr(spec.pos);
   mesh.position.set(num(p[0], 0), num(p[1], 0), num(p[2], 0));
@@ -173,6 +330,9 @@ function buildPart(spec, index) {
     name: spec.name || `Component ${index + 1}`,
     blurb: spec.function || spec.blurb || "No function on file.",
     group: spec.group || null,
+    role: role.id,
+    roleLabel: role.label,
+    swatch: "#" + color.getHexString(),
   };
   return mesh;
 }
@@ -194,19 +354,91 @@ function fitAndCenter() {
     pt.home.copy(pt.mesh.position);
   }
   partGroup.scale.setScalar(scale);
+  // explode distances live in the device's own units, so a 4 cm bracket and a
+  // 4 m fuselage both fan out by the same amount on screen
+  explodeUnit = span * 0.22;
   computeExplodeDirs();
+
+  // footprint in world units → drives the contact shadow / light pool
+  footprint = 0.4;
+  for (const pt of parts) {
+    footprint = Math.max(footprint, Math.hypot(pt.home.x, pt.home.z) * scale);
+  }
+  footprint = Math.max(footprint, Math.max(_size.x, _size.z) * scale * 0.5);
+}
+let footprint = 1.1;
+
+/* ---------- explode: fan out along CLEAN AXES, not a radial starburst -----
+   Each part escapes along the world axis it already leans toward, and parts
+   sharing an axis are ranked so they lay out as an evenly-spaced row. That is
+   what makes an exploded view readable instead of a cloud. */
+const AXES = [
+  new THREE.Vector3(1, 0, 0), new THREE.Vector3(-1, 0, 0),
+  new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, -1, 0),
+  new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 0, -1),
+];
+function computeExplodeDirs() {
+  const lanes = new Map(); // axis index -> [part]
+  for (const pt of parts) {
+    const h = pt.home;
+    const ax = Math.abs(h.x), ay = Math.abs(h.y), az = Math.abs(h.z);
+    let k;
+    if (ax < 1e-4 && ay < 1e-4 && az < 1e-4) k = 2;               // dead centre → up
+    else if (ay >= ax && ay >= az) k = h.y >= 0 ? 2 : 3;
+    else if (ax >= az) k = h.x >= 0 ? 0 : 1;
+    else k = h.z >= 0 ? 4 : 5;
+    pt.dir.copy(AXES[k]);
+    pt.axis = k;
+    if (!lanes.has(k)) lanes.set(k, []);
+    lanes.get(k).push(pt);
+  }
+  // rank within a lane by how far out the part already sits → even spacing
+  for (const lane of lanes.values()) {
+    lane.sort((a, b) => a.home.dot(a.dir) - b.home.dot(b.dir));
+    lane.forEach((pt, i) => { pt.rank = i; pt.laneSize = lane.length; });
+  }
+  for (const pt of parts) {
+    // travel: a base clearance plus a per-rank step, so nothing overlaps
+    pt.travel = explodeUnit * (1 + (pt.rank || 0) * 0.75);
+    rebuildTrail(pt);
+  }
+}
+let explodeUnit = 0.6;
+
+/* ---------- thin dashed trail from each part back to its home position ---- */
+function rebuildTrail(pt) {
+  if (!pt.trail) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6), 3));
+    const line = new THREE.Line(geo, new THREE.LineDashedMaterial({
+      color: 0x4de8ff, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    line.frustumCulled = false;
+    line.renderOrder = 2;
+    partGroup.add(line);
+    pt.trail = line;
+  }
+  // dashes live in device units — keep them a constant size on screen
+  pt.trail.material.dashSize = explodeUnit * 0.14;
+  pt.trail.material.gapSize = explodeUnit * 0.10;
 }
 
-/* ---------- radial explode directions from device centre ---------- */
-function computeExplodeDirs() {
+const _tp = new THREE.Vector3();
+function updateTrails(ex) {
+  const showing = ex > 0.02;
   for (const pt of parts) {
-    pt.dir.copy(pt.home);
-    if (pt.dir.lengthSq() < 1e-6) {
-      // a centred part still needs a way out — push it up so it clears
-      pt.dir.set(0, 1, 0);
-    } else {
-      pt.dir.normalize();
-    }
+    const line = pt.trail;
+    if (!line) continue;
+    line.visible = showing;
+    if (!showing) continue;
+    const a = line.geometry.attributes.position;
+    _tp.copy(pt.mesh.position);
+    a.setXYZ(0, pt.home.x, pt.home.y, pt.home.z);
+    a.setXYZ(1, _tp.x, _tp.y, _tp.z);
+    a.needsUpdate = true;
+    line.computeLineDistances();
+    line.material.opacity = 0.34 * Math.min(1, ex * 1.6);
   }
 }
 
@@ -218,11 +450,13 @@ function disposeDevice() {
     const line = pt.mesh.children.find((c) => c.isLineSegments);
     line?.geometry?.dispose?.();
     line?.material?.dispose?.();
+    pt.trail?.geometry?.dispose?.();
+    pt.trail?.material?.dispose?.();
   }
   while (partGroup.children.length) partGroup.remove(partGroup.children[0]);
   parts = [];
   hovered = selected = null;
-  hideCallout();
+  clearCallouts();
 }
 
 /* ---------- entry point: the bus command ---------- */
@@ -255,6 +489,7 @@ function show(payload) {
       part: mesh.userData.part,
       home: mesh.position.clone(),
       dir: new THREE.Vector3(),
+      trail: null, axis: 2, rank: 0, laneSize: 1, travel: 0.7,
     });
   });
 
@@ -373,12 +608,8 @@ function pickPart(clientX, clientY) {
 function selectMesh(mesh) {
   if (selected && selected !== mesh) setBoost(selected, 0);
   selected = mesh;
-  if (mesh) {
-    setBoost(mesh, 1);
-    showCallout(mesh);
-  } else {
-    hideCallout();
-  }
+  if (mesh) setBoost(mesh, 0.9);
+  refreshCallouts();
   syncPartList();
 }
 
@@ -388,7 +619,7 @@ function onHover(e) {
   if (hovered && hovered !== mesh && hovered !== selected) setBoost(hovered, 0);
   hovered = mesh;
   if (mesh) {
-    if (mesh !== selected) setBoost(mesh, 0.5);
+    if (mesh !== selected) setBoost(mesh, 0.4);
     canvas.style.cursor = "pointer";
   } else {
     canvas.style.cursor = "";
@@ -438,66 +669,114 @@ if (!styleEl) {
   styleEl.textContent = `
     .design-strip {
       position: absolute; left: 50%; transform: translateX(-50%);
-      bottom: 90px; display: flex; align-items: center; gap: 10px;
-      padding: 8px 12px; border: 1px solid var(--a-border, rgba(77,232,255,.4));
-      border-radius: 8px; background: rgba(4,16,31,0.7);
-      backdrop-filter: blur(8px); z-index: 41; pointer-events: auto;
+      bottom: 90px; display: flex; align-items: center; gap: 8px;
+      padding: 9px 13px; border: 1px solid rgba(77,232,255,.28); border-radius: 10px;
+      background: linear-gradient(180deg, rgba(9,26,44,.80), rgba(3,12,24,.86));
+      backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      box-shadow: 0 10px 34px rgba(0,0,0,.55), inset 0 1px 0 rgba(124,235,255,.14);
+      z-index: 41; pointer-events: auto;
       font-family: var(--f-mono, monospace); max-width: 92vw; flex-wrap: wrap;
+      justify-content: center;
     }
     .design-strip.holo { bottom: 40px; }
+    .design-strip .design-sep { width: 1px; height: 16px; background: rgba(77,232,255,.2); }
     .design-strip button, .design-strip a.design-dl {
       font-family: var(--f-mono, monospace); font-size: 10px; letter-spacing: 2px;
-      color: var(--cyan-200, #aee8ff); background: rgba(2,10,20,.6);
-      border: 1px solid var(--a-border, rgba(77,232,255,.4)); border-radius: 4px;
-      padding: 5px 10px; cursor: pointer; text-decoration: none; display: inline-block;
+      color: var(--cyan-200, #bff4ff); background: rgba(77,232,255,.05);
+      border: 1px solid rgba(77,232,255,.26); border-radius: 5px;
+      padding: 5px 11px; cursor: pointer; text-decoration: none; display: inline-block;
+      transition: background .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease;
     }
-    .design-strip button:hover, .design-strip a.design-dl:hover { background: rgba(77,232,255,.18); }
-    .design-strip button.active { background: rgba(77,232,255,.28); color: #fff; }
-    .design-strip a.design-dl { color: #cfffe0; border-color: rgba(125,255,176,.5); }
-    .design-strip a.design-dl:hover { background: rgba(125,255,176,.16); }
+    .design-strip button:hover, .design-strip a.design-dl:hover {
+      background: rgba(77,232,255,.14); border-color: rgba(77,232,255,.55);
+      color: var(--cyan-100, #eafcff); box-shadow: 0 0 14px rgba(77,232,255,.18);
+    }
+    .design-strip button:active, .design-strip a.design-dl:active { transform: translateY(1px); }
+    .design-strip button.active {
+      background: rgba(77,232,255,.2); border-color: var(--cyan-400, #4de8ff);
+      color: #eafcff; box-shadow: inset 0 0 12px rgba(77,232,255,.18);
+    }
+    .design-strip a.design-dl { color: #c6ffe2; border-color: rgba(88,255,177,.34); background: rgba(88,255,177,.06); }
+    .design-strip a.design-dl:hover { background: rgba(88,255,177,.14); border-color: rgba(88,255,177,.6); box-shadow: 0 0 14px rgba(88,255,177,.16); }
     .design-label {
-      color: var(--cyan-300, #7cebff); font-size: 11px; letter-spacing: 3px;
+      color: var(--cyan-300, #7cebff); font-size: 10.5px; letter-spacing: 3.4px;
       max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      text-shadow: 0 0 12px rgba(77,232,255,.35);
     }
+
     .design-list {
       position: absolute; left: 14px; top: 50%; transform: translateY(-50%);
-      width: 210px; max-height: 66vh; overflow-y: auto; z-index: 40;
-      padding: 10px; border: 1px solid var(--a-border, rgba(77,232,255,.4));
-      border-radius: 8px; background: rgba(4,16,31,0.66);
-      backdrop-filter: blur(8px); font-family: var(--f-mono, monospace);
-      pointer-events: auto;
+      width: 218px; max-height: 66vh; overflow-y: auto; z-index: 40;
+      padding: 11px 10px 10px; border: 1px solid rgba(77,232,255,.22); border-radius: 10px;
+      background: linear-gradient(180deg, rgba(9,26,44,.78), rgba(3,12,24,.84));
+      backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      box-shadow: 0 12px 36px rgba(0,0,0,.5), inset 0 1px 0 rgba(124,235,255,.12);
+      font-family: var(--f-mono, monospace); pointer-events: auto;
+      scrollbar-width: thin; scrollbar-color: rgba(77,232,255,.28) transparent;
     }
     .design-list.holo { left: 20px; }
+    .design-list::-webkit-scrollbar { width: 6px; }
+    .design-list::-webkit-scrollbar-thumb { background: rgba(77,232,255,.24); border-radius: 3px; }
     .design-list .dl-head {
-      font-family: var(--f-display, sans-serif); font-size: 10px; letter-spacing: 3px;
-      color: var(--cyan-300, #7cebff); margin-bottom: 8px; padding-bottom: 6px;
-      border-bottom: 1px solid var(--a-border, rgba(77,232,255,.25));
+      font-family: var(--f-display, sans-serif); font-size: 9.5px; letter-spacing: 3.4px;
+      color: var(--cyan-300, #7cebff); margin-bottom: 9px; padding-bottom: 7px;
+      border-bottom: 1px solid rgba(77,232,255,.18);
     }
     .design-list .dl-item {
-      display: flex; align-items: center; gap: 7px; padding: 5px 6px; cursor: pointer;
-      font-size: 11px; color: var(--cyan-200, #aee8ff); border-radius: 4px;
-      letter-spacing: 1px; line-height: 1.3;
+      display: flex; align-items: center; gap: 8px; padding: 6px 7px; cursor: pointer;
+      font-size: 11px; color: var(--cyan-200, #bff4ff); border-radius: 5px;
+      letter-spacing: .8px; line-height: 1.35; border: 1px solid transparent;
+      transition: background .16s ease, border-color .16s ease, color .16s ease;
     }
-    .design-list .dl-item:hover { background: rgba(77,232,255,.12); }
-    .design-list .dl-item.sel { background: rgba(77,232,255,.24); color: #fff; }
-    .design-list .dl-dot { width: 9px; height: 9px; border-radius: 2px; flex: 0 0 auto;
-      box-shadow: 0 0 6px currentColor; }
+    .design-list .dl-item + .dl-item { margin-top: 2px; }
+    .design-list .dl-item:hover { background: rgba(77,232,255,.10); border-color: rgba(77,232,255,.2); }
+    .design-list .dl-item.sel {
+      background: rgba(77,232,255,.16); border-color: rgba(77,232,255,.5); color: var(--cyan-100, #eafcff);
+    }
+    .design-list .dl-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .design-list .dl-dot {
+      width: 8px; height: 8px; border-radius: 2px; flex: 0 0 auto;
+      box-shadow: 0 0 7px var(--c), inset 0 0 2px rgba(255,255,255,.5); background: var(--c);
+    }
+
     .design-callout {
-      position: absolute; width: 236px; pointer-events: auto; z-index: 42;
-      background: var(--glass, rgba(7,22,38,0.7)); border: 1px solid var(--cyan-400, #4de8ff);
-      border-radius: 6px; padding: 10px 12px; backdrop-filter: blur(8px);
-      box-shadow: 0 0 20px rgba(77,232,255,0.2);
+      position: absolute; width: 198px; pointer-events: auto; z-index: 42;
+      left: 0; top: 0; will-change: transform;
+      background: linear-gradient(180deg, rgba(9,26,44,.82), rgba(3,12,24,.88));
+      border: 1px solid rgba(77,232,255,.30); border-left: 2px solid var(--cyan-400, #4de8ff);
+      border-radius: 7px; padding: 8px 10px 9px;
+      backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
+      box-shadow: 0 8px 26px rgba(0,0,0,.55);
       font-family: var(--f-ui, sans-serif);
+      opacity: 0; animation: dc-in .22s var(--ease-holo, ease-out) forwards;
+      transition: transform .18s cubic-bezier(.16,1,.3,1);
+    }
+    @keyframes dc-in { from { opacity: 0; filter: brightness(1.8); } to { opacity: 1; filter: none; } }
+    .design-callout.flip { border-left: 1px solid rgba(77,232,255,.30); border-right: 2px solid var(--cyan-400, #4de8ff); text-align: right; }
+    .design-callout.primary { border-color: rgba(124,235,255,.5); box-shadow: 0 8px 30px rgba(0,0,0,.6), 0 0 22px rgba(77,232,255,.14); }
+    .design-callout .dc-role {
+      font-family: var(--f-mono, monospace); font-size: 8px; letter-spacing: 2.4px;
+      color: var(--c, #4de8ff); opacity: .85; margin-bottom: 3px;
     }
     .design-callout .dc-name {
-      font-family: var(--f-display, sans-serif); font-size: 11px; letter-spacing: 3px;
-      color: var(--cyan-300, #7cebff); margin-bottom: 5px;
+      font-family: var(--f-display, sans-serif); font-size: 10px; letter-spacing: 2.4px;
+      color: var(--cyan-100, #eafcff); margin-bottom: 4px; line-height: 1.3;
     }
-    .design-callout .dc-fn { font-size: 13px; line-height: 1.45; color: var(--text, #dff); }
+    .design-callout .dc-fn {
+      font-size: 11.5px; line-height: 1.45; color: var(--text-dim, #9fc8d8);
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .design-callout.primary .dc-fn { -webkit-line-clamp: 5; color: var(--text, #d8f4ff); }
     .design-leader {
-      position: absolute; pointer-events: none; height: 1.5px; z-index: 41;
-      background: linear-gradient(90deg, var(--cyan-400, #4de8ff), transparent);
-      transform-origin: 0 50%; box-shadow: 0 0 6px var(--a-glow, #4de8ff); opacity: .8;
+      position: absolute; pointer-events: none; height: 1px; z-index: 41;
+      left: 0; top: 0; transform-origin: 0 50%;
+      background: linear-gradient(90deg, rgba(77,232,255,.85), rgba(77,232,255,.18));
+      opacity: .75;
+    }
+    .design-leader::after {
+      content: ""; position: absolute; left: -2px; top: -2px; width: 5px; height: 5px;
+      border-radius: 50%; background: var(--cyan-300, #7cebff);
+      box-shadow: 0 0 8px var(--a-glow, rgba(77,232,255,.6));
     }
   `;
   document.head.appendChild(styleEl);
@@ -512,9 +791,11 @@ function ensureControls() {
   strip.className = "design-strip" + (HOLO_DISPLAY ? " holo" : "");
   strip.innerHTML = `
     <span class="design-label" id="design-label">DESIGN</span>
+    <span class="design-sep"></span>
     <button id="design-explode">EXPLODE</button>
     <button id="design-spin" class="active">SPIN</button>
     <button id="design-replay">REPLAY</button>
+    <span class="design-sep"></span>
     <a class="design-dl" id="design-dl" style="display:none">DOWNLOAD STL</a>
     <button id="design-close">CLOSE</button>`;
   calloutLayer.appendChild(strip);
@@ -540,7 +821,7 @@ function ensureControls() {
 function hideControls() {
   if (strip) strip.style.display = "none";
   if (listEl) listEl.style.display = "none";
-  hideCallout();
+  clearCallouts();
 }
 
 function setLabel(text) { if (labelEl) labelEl.textContent = String(text).toUpperCase(); }
@@ -551,6 +832,7 @@ function syncControls() {
     explodeBtn.textContent = isExploded() ? "ASSEMBLE" : "EXPLODE";
     explodeBtn.classList.toggle("active", isExploded());
   }
+  refreshCallouts();
 }
 
 function buildPartList() {
@@ -562,10 +844,10 @@ function buildPartList() {
     const item = document.createElement("div");
     item.className = "dl-item";
     item.dataset.id = pt.part.id;
-    const col = pt.mesh.material?.uniforms?.uColor?.value
-      ? "#" + pt.mesh.material.uniforms.uColor.value.getHexString()
-      : "#4de8ff";
-    item.innerHTML = `<span class="dl-dot" style="background:${col};color:${col}"></span><span>${pt.part.name}</span>`;
+    const col = pt.part.swatch || "#4de8ff";
+    item.style.setProperty("--c", col);
+    item.title = `${pt.part.name} — ${pt.part.blurb || ""}`.trim();
+    item.innerHTML = `<span class="dl-dot"></span><span class="dl-name">${escapeHtml(pt.part.name)}</span>`;
     item.onclick = () => focusPart(pt.mesh);
     listItemsEl.appendChild(item);
   });
@@ -586,47 +868,133 @@ function focusPart(mesh) {
   scaleSpring.target = THREE.MathUtils.clamp(Math.max(scaleSpring.target, 1.25), 0.4, 2.6);
 }
 
-/* ---------- callout (name + function, leader line to the 3D part) -------- */
-let callout = null, leader = null, calloutAnchor = null;
+/* ---------- callouts: small NAME + FUNCTION cards on thin leaders ---------
+   Assembled  → just the selected part is annotated.
+   Exploded   → the whole assembly is annotated (capped), which is exactly when
+                you need collision avoidance: cards are pushed to whichever side
+                of the frame their part sits on, clamped inside the viewport,
+                then de-overlapped vertically lane by lane. */
+const CARD_W = 198;
+const CARD_GAP = 8;
+const CALLOUT_MAX = 8;
+const EDGE_PAD = 14;
 
-function showCallout(mesh) {
-  hideCallout();
-  calloutAnchor = mesh;
+let callouts = [];  // [{ mesh, el, leader, side, y, h }]
+
+function clearCallouts() {
+  for (const c of callouts) { c.el.remove(); c.leader.remove(); }
+  callouts = [];
+}
+
+function makeCallout(mesh, primary) {
   const p = mesh.userData.part;
-  callout = document.createElement("div");
-  callout.className = "design-callout";
-  callout.innerHTML = `
+  const el = document.createElement("div");
+  el.className = "design-callout" + (primary ? " primary" : "");
+  el.style.setProperty("--c", p.swatch || "#4de8ff");
+  el.innerHTML = `
+    <div class="dc-role">${escapeHtml(p.roleLabel || "COMPONENT")}</div>
     <div class="dc-name">${escapeHtml(p.name).toUpperCase()}</div>
     <div class="dc-fn">${escapeHtml(p.blurb || "No function on file.")}</div>`;
-  leader = document.createElement("div");
+  el.onclick = () => focusPart(mesh);
+  const leader = document.createElement("div");
   leader.className = "design-leader";
   calloutLayer.appendChild(leader);
-  calloutLayer.appendChild(callout);
-  updateCallout();
+  calloutLayer.appendChild(el);
+  return { mesh, el, leader, side: 1, y: 0, h: 60 };
 }
 
-function hideCallout() {
-  callout?.remove();
-  leader?.remove();
-  callout = leader = calloutAnchor = null;
+/** Decide WHICH parts get a card right now, reusing existing DOM where we can. */
+function refreshCallouts() {
+  if (!root.visible || !parts.length) { clearCallouts(); return; }
+  const wanted = [];
+  if (selected) wanted.push(selected);
+  if (isExploded()) {
+    // biggest parts first — the ones a viewer actually asks about
+    const rest = parts
+      .filter((pt) => pt.mesh !== selected)
+      .sort((a, b) => b.home.lengthSq() - a.home.lengthSq())
+      .slice(0, CALLOUT_MAX - wanted.length);
+    for (const pt of rest) wanted.push(pt.mesh);
+  }
+  const keep = new Set(wanted);
+  callouts = callouts.filter((c) => {
+    if (keep.has(c.mesh)) return true;
+    c.el.remove(); c.leader.remove(); return false;
+  });
+  for (const mesh of wanted) {
+    const existing = callouts.find((c) => c.mesh === mesh);
+    const primary = mesh === selected;
+    if (existing) {
+      existing.el.classList.toggle("primary", primary);
+      continue;
+    }
+    callouts.push(makeCallout(mesh, primary));
+  }
 }
 
-function updateCallout() {
-  if (!callout || !leader || !calloutAnchor) return;
-  calloutAnchor.getWorldPosition(_v).project(camera);
-  if (_v.z > 1) { callout.style.display = "none"; leader.style.display = "none"; return; }
-  callout.style.display = ""; leader.style.display = "";
-  const x = (_v.x * 0.5 + 0.5) * innerWidth;
-  const y = (-_v.y * 0.5 + 0.5) * innerHeight;
-  const cx = Math.min(innerWidth - 252, x + 70);
-  const cy = Math.max(60, y - 40);
-  callout.style.left = cx + "px";
-  callout.style.top = cy + "px";
-  const dx = cx - x, dy = cy + 20 - y;
-  leader.style.left = x + "px";
-  leader.style.top = y + "px";
-  leader.style.width = Math.hypot(dx, dy) + "px";
-  leader.style.transform = `rotate(${Math.atan2(dy, dx)}rad)`;
+/** Project, place, de-overlap, then draw the leader for every live card. */
+const _anchor = { x: 0, y: 0 };
+function layoutCallouts() {
+  if (!callouts.length) return;
+  const W = innerWidth, H = innerHeight;
+  const topLimit = 62;
+  const bottomLimit = H - (HOLO_DISPLAY ? 96 : 148);   // clear the control strip
+  const listRight = listEl && listEl.style.display !== "none"
+    ? listEl.getBoundingClientRect().right + 14 : EDGE_PAD;
+
+  const lanes = { "-1": [], "1": [] };
+  for (const c of callouts) {
+    c.mesh.getWorldPosition(_v).project(camera);
+    if (_v.z > 1) { c.el.style.display = "none"; c.leader.style.display = "none"; continue; }
+    c.el.style.display = ""; c.leader.style.display = "";
+    c.ax = (_v.x * 0.5 + 0.5) * W;
+    c.ay = (-_v.y * 0.5 + 0.5) * H;
+    c.h = c.el.offsetHeight || 60;
+    c.side = c.ax >= W * 0.5 ? 1 : -1;    // card flies out to its own side
+    c.want = c.ay - c.h * 0.5;
+    lanes[c.side].push(c);
+  }
+
+  for (const key of ["-1", "1"]) {
+    const lane = lanes[key];
+    if (!lane.length) continue;
+    lane.sort((a, b) => a.want - b.want);
+    // pass 1: push down out of each other
+    let cursor = topLimit;
+    for (const c of lane) {
+      c.y = Math.max(c.want, cursor);
+      cursor = c.y + c.h + CARD_GAP;
+    }
+    // pass 2: if we ran off the bottom, slide the whole lane back up
+    const overflow = cursor - CARD_GAP - bottomLimit;
+    if (overflow > 0) {
+      let up = Math.min(overflow, lane[0].y - topLimit);
+      for (const c of lane) c.y -= up;
+      // final clamp so nothing escapes the frame even in a tiny window
+      let cur = topLimit;
+      for (const c of lane) {
+        c.y = Math.min(Math.max(c.y, cur), Math.max(topLimit, bottomLimit - c.h));
+        cur = c.y + c.h + CARD_GAP;
+      }
+    }
+  }
+
+  for (const c of callouts) {
+    if (c.el.style.display === "none") continue;
+    const x = c.side === 1
+      ? Math.min(W - CARD_W - EDGE_PAD, Math.max(c.ax + 46, W * 0.56))
+      : Math.max(listRight, Math.min(c.ax - 46 - CARD_W, W * 0.44 - CARD_W));
+    c.el.classList.toggle("flip", c.side === -1);
+    c.el.style.transform = `translate3d(${Math.round(x)}px, ${Math.round(c.y)}px, 0)`;
+
+    // leader: anchor point → the card edge that faces it
+    const px = c.side === 1 ? x : x + CARD_W;
+    const py = c.y + Math.min(c.h * 0.5, 22);
+    const dx = px - c.ax, dy = py - c.ay;
+    c.leader.style.width = Math.hypot(dx, dy) + "px";
+    c.leader.style.transform =
+      `translate3d(${Math.round(c.ax)}px, ${Math.round(c.ay)}px, 0) rotate(${Math.atan2(dy, dx)}rad)`;
+  }
 }
 
 function escapeHtml(s) {
@@ -734,17 +1102,26 @@ onFrame((dt, t) => {
   explodeSpring.update(dt);
   const s = appearSpring.value * scaleSpring.value;
   mount.scale.setScalar(Math.max(0.001, s));
-  if (spin && !dragging) mount.rotation.y += dt * 0.26;
+  if (spin && !dragging) mount.rotation.y += dt * 0.2;
 
-  // explode: spring each part outward along its radial dir
+  // ground the device on the plinth
+  const foot = Math.max(0.35, footprint * s * (1 + explodeSpring.value * 0.25));
+  const breathe = 1 + Math.sin(t * 0.7) * 0.02;
+  contactShadow.scale.setScalar(foot * 1.7);
+  contactGlow.scale.setScalar(foot * 2.4 * breathe);
+  contactShadow.material.opacity = 0.78 * appearSpring.value;
+  contactGlow.material.opacity = (0.52 + Math.sin(t * 0.7) * 0.05) * appearSpring.value;
+
+  // explode: spring each part out along its snapped axis, ranked for spacing
   const ex = explodeSpring.value;
   if (Math.abs(ex) > 1e-4 || explodeSpring.velocity !== 0) {
     for (const pt of parts) {
-      pt.mesh.position.copy(pt.home).addScaledVector(pt.dir, ex * 0.9);
+      pt.mesh.position.copy(pt.home).addScaledVector(pt.dir, ex * pt.travel);
     }
+    updateTrails(ex);
   }
 
-  updateCallout();
+  layoutCallouts();
 });
 
 /* ---------- debug/verification hook ---------- */

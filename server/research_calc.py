@@ -117,6 +117,25 @@ MATERIALS_DB: dict[str, dict[str, Any]] = {
         "elongation_pct": 15.0,
         "note": "Polyethylene terephthalate; strong, cheap, low creep.",
     },
+    # --- household / DIY materials (the "CVS recipe" side of the lab) --------
+    "pva_slime": {
+        "name": "PVA glue web fluid (borax cross-linked, wet gel)",
+        "tensile_strength_Pa": 0.15e6,   # ~150 kPa — a soft hydrogel
+        "density_kgm3": 1100.0,
+        "youngs_modulus_Pa": 0.05e6,
+        "elongation_pct": 600.0,
+        "note": "The store-bought glue + borax recipe in its wet state. Hugely "
+                "stretchy but weak: holds grams, not kilograms.",
+    },
+    "pva_fiber": {
+        "name": "PVA fiber (glue web fluid, drawn and dried)",
+        "tensile_strength_Pa": 1.2e9,
+        "density_kgm3": 1300.0,
+        "youngs_modulus_Pa": 25e9,
+        "elongation_pct": 7.0,
+        "note": "The same PVA polymer after being drawn into a fiber and dried — "
+                "molecular alignment makes it thousands of times stronger.",
+    },
     "pla": {
         "name": "PLA (polylactic acid)",
         "tensile_strength_Pa": 0.05e9,

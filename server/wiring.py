@@ -138,6 +138,15 @@ async def startup(bus) -> None:
         log.exception("molecule display failed to start")
 
     try:
+        # DIY RECIPES — "how do I make this with cheap stuff from CVS": a real
+        # shopping list and steps, with an honest note on what it can't do.
+        from .diy_recipe import DIYRecipes
+
+        DIYRecipes(memory, router, bus)
+    except Exception:
+        log.exception("DIY recipes failed to start")
+
+    try:
         # DESIGN ENGINE — designs a functional, part-by-part 3D model of anything
         # the user describes, runs real first-order physics on it, and exports a
         # printable STL. Subscribes to design.request.

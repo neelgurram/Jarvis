@@ -25,18 +25,49 @@
 
   /* derived alphas (the only translucency stops) */
   --a-glow: rgba(77, 232, 255, 0.55);
-  --a-border: rgba(77, 232, 255, 0.35);
-  --a-fill: rgba(77, 232, 255, 0.12);
-  --a-faint: rgba(77, 232, 255, 0.06);
+  --a-border: rgba(77, 232, 255, 0.30);
+  --a-border-strong: rgba(77, 232, 255, 0.55);
+  --a-fill: rgba(77, 232, 255, 0.10);
+  --a-faint: rgba(77, 232, 255, 0.05);
+  --a-hairline: rgba(77, 232, 255, 0.16);
 
-  --text: #d8f4ff;
-  --text-dim: #7fb4c9;
-  --glass: rgba(7, 22, 38, 0.66);
+  --text: #dcf5ff;
+  --text-dim: #93bccd;   /* lifted for contrast — was too grey on glass */
+  --text-mute: #6d94a6;
+
+  /* glass: a cool tinted pane, not a muddy grey wash */
+  --glass: linear-gradient(180deg, rgba(9, 26, 44, 0.78), rgba(3, 12, 24, 0.86));
+  --glass-flat: rgba(6, 19, 33, 0.82);
+  --glass-blur: blur(14px) saturate(1.2);
+  --glass-inset: inset 0 1px 0 rgba(124, 235, 255, 0.13);
 
   /* type */
   --f-display: "Orbitron", sans-serif;
   --f-ui: "Rajdhani", sans-serif;
   --f-mono: "Share Tech Mono", monospace;
+
+  /* type scale (labels are mono + small + wide-tracked, everywhere) */
+  --t-eyebrow: 8px;
+  --t-label: 9.5px;
+  --t-ui: 14px;
+  --t-body: 14.5px;
+  --tracking-label: 3px;
+  --tracking-title: 4px;
+
+  /* spacing rhythm — every gap/pad in the shell comes from these */
+  --s-1: 4px;
+  --s-2: 7px;
+  --s-3: 11px;
+  --s-4: 16px;
+  --s-5: 24px;
+
+  /* radii + elevation */
+  --r-sm: 4px;
+  --r-md: 7px;
+  --r-lg: 10px;
+  --shadow-1: 0 6px 20px rgba(0, 0, 0, 0.45);
+  --shadow-2: 0 14px 40px rgba(0, 0, 0, 0.55);
+  --shadow-glow: 0 0 24px rgba(77, 232, 255, 0.16);
 
   /* layout */
   --statusbar-h: 50px;
@@ -45,6 +76,9 @@
 
   /* motion */
   --ease-holo: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --t-fast: 0.16s;
+  --t-mid: 0.24s;
 
   /* head parallax (written by stage/parallax.js) */
   --parallax-x: 0px;
