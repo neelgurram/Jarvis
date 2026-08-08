@@ -120,6 +120,33 @@ async def on_chat_user(topic: str, data) -> None:
 
     await bus.publish("chat.thinking", {"path": intent.path})
 
+    # R&D engine: real calculation/simulation/design questions run through the
+    # compute engine (materials, chemistry, physics) — JARVIS shows the work on
+    # the whiteboard + R&D panel. Fires before teaching so "calculate/design/
+    # is it possible to build X" computes rather than merely explains.
+    from . import wiring as _wiring
+
+    research_trigger = re.search(
+        r"\b(calculate|compute|run the (?:numbers|calculation|simulation)|simulate|"
+        r"design|how (?:strong|thick|much force|many|heavy)|what (?:material|diameter|"
+        r"thickness|cross.?section)|is (?:it|a|this|that|there) .{0,40}possible|"
+        r"is .{0,30}\b(feasible|realistic|achievable)|could (?:i|we|you|it|a) .{0,30}"
+        r"(?:build|make|hold|support|work)|would .{0,30}\b(hold|support|work|break)|"
+        r"tensile|load[- ]bearing|molecular weight|factor of safety|"
+        r"how (?:do i|would i|to|can i|could i) (?:build|make)|"
+        r"strong enough|hold (?:me|a person|my weight|us)|"
+        r"pendulum|trajectory|projectile|stress|strain|deflection)\b"
+        r"|\bcompare\b.{0,40}\b(strength|material|silk|kevlar|steel|carbon|fib(?:er|re)|"
+        r"dyneema|nylon|titanium|aluminum|aluminium|tensile|graphene|spider)\b",
+        text, re.I,
+    )
+    if _wiring.research and research_trigger:
+        await bus.publish("ui.open", {"panel": "research", "context": text})
+        await bus.publish("research.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return
+
     # Open the right surfaces immediately — the switchboard never waits on the LLM.
     for module in intent.modules:
         await bus.publish("ui.open", {"panel": module, "context": text})

@@ -24,12 +24,13 @@ voice_pipeline = None
 proactive = None
 computer_control = None
 desktop_control = None
+research = None
 
 
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
-        desktop_control
+        desktop_control, research
 
     import asyncio
 
@@ -83,6 +84,13 @@ async def startup(bus) -> None:
         teaching = Teaching(memory, router, bus)
     except Exception:
         log.exception("teaching engine failed to start")
+
+    try:
+        from .research import Research
+
+        research = Research(memory, router, bus)
+    except Exception:
+        log.exception("research engine failed to start")
 
     try:
         from .resource_monitor import ResourceMonitor

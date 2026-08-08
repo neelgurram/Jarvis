@@ -71,6 +71,7 @@ const FEATURES = [
   "./ui/panels/tutor.js",      // Stage 7
   "./ui/panels/smarthome.js",
   "./ui/panels/lab.js",
+  "./ui/panels/research.js",
   "./ui/panels/budget.js",
   "./ui/panels/style.js",
   "./ui/panels/screen.js",    // PC control: what JARVIS sees on the monitor
