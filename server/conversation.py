@@ -50,7 +50,7 @@ async def on_chat_user(topic: str, data) -> None:
 
     # Voice control of the live projection — "explode it", "zoom in",
     # "highlight the crankshaft" — handled instantly, no LLM (Phase 12).
-    holo_cmd = hologram_command(text, _holo["object"] is not None)
+    holo_cmd = hologram_command(text, _holo["object"] is not None, _holo["object"])
     if holo_cmd:
         topic, data, reply = holo_cmd
         await bus.publish(topic, data)

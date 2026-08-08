@@ -58,7 +58,30 @@ RISK_PATTERNS = {
 
 
 # --- voice control of the live hologram (Phase 12: "work with it") ----------
+# Patterns with a (?P<query>...) group get the captured part name injected
+# into their data dict and "{query}" formatted into the reply.
 _HOLO_PATTERNS: list[tuple[str, str, dict, str]] = [
+    # Render mode + partial / per-part expansion (Phase 27). These sit ABOVE
+    # the generic expand/reassemble verbs so the specific phrasing wins.
+    (r"\bmake it (look )?(realistic|solid|real)\b",
+     "hologram.command", {"action": "render_mode", "mode": "solid"},
+     "Solid render, sir."),
+    (r"\bmake it (look )?(holographic|a hologram|schematic)\b",
+     "hologram.command", {"action": "render_mode", "mode": "holo"},
+     "Holographic render, sir."),
+    (r"\bexpand (it )?(a (little|bit)|slightly|halfway)\b",
+     "hologram.command", {"action": "expand", "amount": 0.5},
+     "Expanding it partway, sir."),
+    (r"\b(?:expand|explode) (?:only |just )?the "
+     r"(?P<query>[a-z0-9][a-z0-9 \-]{1,32}?)$",
+     "hologram.command", {"action": "expand_part"},
+     "Expanding the {query}, sir."),
+    (r"\bpull the (?P<query>[a-z0-9][a-z0-9 \-]{1,32}?) (?:out|apart)\b",
+     "hologram.command", {"action": "expand_part"},
+     "Pulling the {query} out, sir."),
+    (r"\bput the (?P<query>[a-z0-9][a-z0-9 \-]{1,32}?) back\b",
+     "hologram.command", {"action": "collapse_part"},
+     "Returning the {query}, sir."),
     (r"\b(expand|explode|blow .{0,12}apart|take .{0,12}apart|open it up|"
      r"spread it (out|apart)|expanded view)\b",
      "hologram.explode", {}, "Expanding the assembly, sir."),
@@ -95,12 +118,41 @@ _HOLO_HIGHLIGHT = re.compile(
 )
 
 
-def hologram_command(text: str, holo_active: bool) -> tuple[str, dict, str] | None:
+def _names_whole_model(q: str, current_object: str | None) -> bool:
+    """"Expand the suit" means the WHOLE model, not a part called "suit".
+
+    With the projected object known, only ITS aliases count — "put the arc
+    reactor back" while the suit is up is a per-part command even though the
+    arc reactor is also a standalone library model.
+    """
+    if q in {"model", "hologram", "projection", "assembly", "view",
+             "whole thing", "thing", "everything"}:
+        return True
+    if current_object:
+        aliases = OBJECT_LIBRARY.get(current_object, ())
+        return q in aliases or f"the {q}" in aliases
+    return any(q == a or f"the {q}" == a
+               for aliases in OBJECT_LIBRARY.values() for a in aliases)
+
+
+def hologram_command(
+    text: str, holo_active: bool, current_object: str | None = None
+) -> tuple[str, dict, str] | None:
     """Map spoken hologram verbs to viewer commands. Returns (topic, data, reply)."""
     t = text.lower().strip().rstrip(".!?")
     for pattern, topic, data, reply in _HOLO_PATTERNS:
-        if re.search(pattern, t):
-            return topic, dict(data), reply
+        m = re.search(pattern, t)
+        if not m:
+            continue
+        payload = dict(data)
+        q = (m.groupdict().get("query") or "").strip()
+        if q:
+            if (payload.get("action") in ("expand_part", "collapse_part")
+                    and _names_whole_model(q, current_object)):
+                continue  # let the whole-model verbs further down catch it
+            payload["query"] = q
+            reply = reply.format(query=q)
+        return topic, payload, reply
     if holo_active:
         m = _HOLO_FOCUS.search(t)
         if m:
@@ -111,8 +163,15 @@ def hologram_command(text: str, holo_active: bool) -> tuple[str, dict, str] | No
         if m:
             query = m.group("query").strip()
             # "show me the gpu" with a hologram open highlights the part —
-            # unless it names a whole different model from the library.
-            if not any(query == a for aliases in OBJECT_LIBRARY.values() for a in aliases):
+            # unless it names a whole different model from the library, either
+            # by an exact alias or a compound of one object's aliases
+            # ("desktop pc" = "desktop" + "pc"), which must switch models.
+            words = query.split()
+            names_library_model = any(
+                query in aliases or all(w in aliases for w in words)
+                for aliases in OBJECT_LIBRARY.values()
+            )
+            if not names_library_model:
                 return (
                     "hologram.command",
                     {"action": "highlight", "query": query},

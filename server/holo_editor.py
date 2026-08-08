@@ -22,13 +22,15 @@ log = logging.getLogger("jarvis.holo_editor")
 MANIP_RE = re.compile(
     r"\b(move|rotate|turn|spin|hide|remove|take off|show|put .{0,16}\bback\b|"
     r"face|straighten|tilt|flip|lift|raise|lower|drop|separate|bring|push|"
-    r"pull|isolate|bigger|smaller)\b",
+    r"pull|isolate|bigger|smaller|expand|collapse|realistic|solid|"
+    r"holographic|schematic)\b",
     re.I,
 )
 
 _ALLOWED = {
     "move_part", "rotate_part", "hide_part", "show_all_parts",
     "rotate_model", "reset_layout",
+    "expand_part", "collapse_part", "expand", "render_mode",
 }
 
 _SYSTEM = """You translate ONE spoken command about a 3D hologram into ONE JSON object.
@@ -50,6 +52,17 @@ Command vocabulary — pick exactly one shape:
   Turn the WHOLE model ("it", "the model", no part named).
 {"action":"rotate_model","face":true}
   "face me" / "turn toward me" / "straighten it up".
+{"action":"expand_part","query":"<part>","amount":0.6}
+  "pull the <part> out" / "expand just the <part>" — separate ONE part from
+  the assembly. amount: 0.3 subtle, 0.6 normal, 1.0 far.
+{"action":"collapse_part","query":"<part>"}
+  "put the <part> back" — return that one part to its assembled position.
+{"action":"expand","amount":0.5}
+  Partially expand the WHOLE assembly. amount: 0.3 slight, 0.5 halfway, 1.0 full.
+{"action":"render_mode","mode":"solid"}
+  "make it look real / realistic / solid" — switch to solid materials.
+{"action":"render_mode","mode":"holo"}
+  "make it holographic / a hologram / schematic again" — the glowing hologram look.
 {"action":"reset_layout"}
   "put everything back" / "reset it" / "start over" — restores the pristine model.
 {"action":"none"}
@@ -72,6 +85,18 @@ User: hide the left arm
 {"action":"hide_part","query":"left arm"}
 User: lift the chest plate up a little
 {"action":"move_part","query":"chest plate","dir":[0,1,0],"amount":0.25}
+User: pull the helmet out
+{"action":"expand_part","query":"helmet","amount":0.6}
+User: expand just the chest
+{"action":"expand_part","query":"chest","amount":0.6}
+User: put the helmet back
+{"action":"collapse_part","query":"helmet"}
+User: make it look real
+{"action":"render_mode","mode":"solid"}
+User: make it a hologram again
+{"action":"render_mode","mode":"holo"}
+User: expand it slightly
+{"action":"expand","amount":0.4}
 User: what's the tallest mountain on earth
 {"action":"none"}"""
 
@@ -120,6 +145,15 @@ def confirmation(cmd: dict) -> str:
         return "Restoring the hidden components, sir."
     if action == "rotate_model":
         return "Facing you, sir." if cmd.get("face") else "Rotating the model, sir."
+    if action == "expand_part":
+        return f"Pulling the {query} out, sir."
+    if action == "collapse_part":
+        return f"Returning the {query}, sir."
+    if action == "expand":
+        return "Expanding it partway, sir."
+    if action == "render_mode":
+        return ("Solid render, sir." if cmd.get("mode") == "solid"
+                else "Holographic render, sir.")
     if action == "reset_layout":
         return "Putting everything back in order, sir."
     return "Done, sir."
@@ -170,11 +204,27 @@ def _validate(cmd: dict | None) -> dict | None:
 
     out: dict = {"action": action}
 
-    if action in ("move_part", "rotate_part", "hide_part"):
+    if action in ("move_part", "rotate_part", "hide_part",
+                  "expand_part", "collapse_part"):
         query = str(cmd.get("query", "")).strip()[:48]
         if not query:
             return None
         out["query"] = query
+
+    if action == "expand_part":
+        out["amount"] = max(0.1, min(1.5, _num(cmd.get("amount"), 0.6)))
+
+    if action == "expand":
+        out["amount"] = max(0.1, min(1.0, _num(cmd.get("amount"), 0.5)))
+
+    if action == "render_mode":
+        mode = str(cmd.get("mode", "")).strip().lower()
+        if mode in ("solid", "real", "realistic"):
+            out["mode"] = "solid"
+        elif mode in ("holo", "hologram", "holographic", "schematic"):
+            out["mode"] = "holo"
+        else:
+            return None
 
     if action == "move_part":
         direction = cmd.get("dir")
