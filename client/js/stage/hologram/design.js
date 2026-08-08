@@ -97,6 +97,8 @@ void main() {
 
   float a = clamp(uAlpha + fres * 0.26 + spec * 0.35 + uBoost * 0.14, 0.0, 1.0);
   gl_FragColor = vec4(col, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 

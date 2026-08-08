@@ -88,6 +88,9 @@ void main() {
   float a = fresnel * (0.55 + uGlow * 0.4) + core * uLevel * 0.18 + 0.02;
   vec3 col = uColor * (0.5 + fresnel * 1.4 + uLevel * 0.4);
   gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+  // ACES + sRGB output is on (stage.js); custom shaders must encode.
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -116,5 +119,7 @@ void main() {
   if (d > 0.5) discard;
   float a = (1.0 - d * 2.0) * vTw * 0.8;
   gl_FragColor = vec4(uColor, a * a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;

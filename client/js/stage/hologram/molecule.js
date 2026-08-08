@@ -143,6 +143,10 @@ void main() {
 
   float a = clamp(0.82 + fres * 0.16 + spec * 0.5 + uFlash * 0.3, 0.0, 1.0);
   gl_FragColor = vec4(col, a);
+  // Required since stage.js enabled ACES + sRGB output: without these a custom
+  // shader writes raw linear values straight to the canvas on MED/LOW tiers.
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 
@@ -196,6 +200,8 @@ void main() {
 
   float a = clamp(0.62 + core * 0.30 + uFlash * 0.4, 0.0, 1.0);
   gl_FragColor = vec4(col, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }
 `;
 function bondMaterial(hex = 0x9ceaff) {
