@@ -117,10 +117,15 @@ async def on_chat_user(topic: str, data) -> None:
         r"\b(?:show|pull up|project|display|bring up)\b(?:\s+me)?\s+"
         r"(?:the\s+)?(?:molecul\w+\s+structure\s+of\s+|structure\s+of\s+|"
         r"atom\w*\s+of\s+|molecule\w*\s+of\s+)?(?P<items>.+)", text, re.I)
-    if mol_m and not intent.hologram_object:
-        cand = _split_items(mol_m.group("items"))
+    # A named chemical species wins over the GENERIC library placeholders
+    # ("atom" = carbon-12, "molecule" = caffeine). Those are exactly what
+    # collides with "show me the hydrogen and oxygen atoms".
+    if mol_m and intent.hologram_object in (None, "atom", "molecule"):
+        cand = [_strip_chem_suffix(c) for c in _split_items(mol_m.group("items"))]
+        cand = [c for c in cand if c]
         low = text.lower()
-        explicit = ("structure" in low or "molecul" in low or "atom" in low)
+        explicit = ("structure" in low or "molecul" in low or "atom" in low
+                    or "element" in low)
         from .molecule_display import NAME_TO_SPECIES
 
         if explicit:
@@ -427,6 +432,16 @@ async def on_chat_user(topic: str, data) -> None:
 
 async def on_client_hello(topic: str, data) -> None:
     await bus.publish("chat.reply", {"text": persona.greeting(), "speak": True, "tier": "local"})
+
+
+def _strip_chem_suffix(name: str) -> str:
+    """Drop trailing/leading 'atom(s)/molecule(s)/element(s)/gas' so
+    'oxygen atoms' -> 'oxygen'."""
+    import re as _re
+
+    n = _re.sub(r"\b(atoms?|molecules?|elements?|gas|structures?)\b", "", name,
+                flags=_re.I)
+    return _re.sub(r"\s{2,}", " ", n).strip(" .?!-")
 
 
 def _split_items(text: str) -> list[str]:
