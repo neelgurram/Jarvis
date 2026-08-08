@@ -330,6 +330,16 @@ class Simulation:
         # 6. SYNTHESIS ROUTE (grounded real-world how-to; hazard-screened)
         route = await self._route(query, spec)
 
+        # 6b. CREATION ANIMATION — for a polymer/fiber/material target, show HOW it
+        # is manufactured (wet-spinning line: dope -> spinneret -> coagulation bath
+        # -> draw -> wind). This makes "make a fiber/silk/polymer" show the real
+        # process, not just the finished molecule. Defensive: never blocks the run.
+        if not route.get("blocked"):
+            try:
+                await self._publish_process(spec, route)
+            except Exception:
+                log.exception("simulation: process animation publish failed")
+
         # 7. spoken verdict + publish
         speak = self._verdict(spec, build, performance, route)
         await self._publish(
@@ -1057,6 +1067,86 @@ class Simulation:
                 "without DFT/experiment.",
             ],
         }
+
+    # ------------------------------------------------------ creation animation
+    # A fiber/polymer/material is MANUFACTURED, not just drawn as a molecule. For
+    # those targets we publish "sim.process" so the client plays a wet-spinning
+    # line: dope -> spinneret -> coagulation bath -> draw -> wind. Every step maps
+    # to a REAL manufacturing stage (no faked result); the note strings are kept
+    # honest and generic so the same animation serves silk, nylon, PET, etc.
+    _FIBER_KINDS = ("polymer", "material")
+
+    @staticmethod
+    def _is_fiber_target(spec: dict) -> bool:
+        """True when the target is a fiber/polymer/material worth a spinning line."""
+        kind = str((spec or {}).get("kind", "")).lower()
+        if kind in Simulation._FIBER_KINDS:
+            return True
+        # a named monomer implies a chain/fiber even if kind slipped through empty
+        if (spec or {}).get("make_monomer", {}).get("name"):
+            return True
+        target = str((spec or {}).get("target", "")).lower()
+        return any(
+            w in target for w in
+            ("silk", "spidroin", "web", "fiber", "fibre", "nylon", "kevlar",
+             "aramid", "polyester", "pet", "polymer", "thread", "yarn", "filament")
+        )
+
+    @staticmethod
+    def _process_stages(spec: dict) -> list[dict]:
+        """The honest, generic wet-spinning stages with per-step notes. Silk gets a
+        protein-specific first note; other polymers get a neutral 'polymer solution'.
+        """
+        target = str((spec or {}).get("target", "")).lower()
+        is_silk = ("silk" in target or "spidroin" in target or "web" in target)
+        dope_note = ("liquid protein (spidroin) solution" if is_silk
+                     else "liquid polymer solution")
+        return [
+            {"name": "Dope", "note": dope_note},
+            {"name": "Spinneret", "note": "extruded through fine holes"},
+            {"name": "Coagulation bath", "note": "solidifies into fiber"},
+            {"name": "Draw", "note": "aligned + strengthened"},
+            {"name": "Wind", "note": "collected on a spool"},
+        ]
+
+    async def _publish_process(self, spec: dict, route: dict | None = None) -> bool:
+        """Publish the wet-spinning creation animation for a fiber/polymer target.
+        Returns True if published. Safe to call even for non-fiber targets (it just
+        skips). The verdict/route are unaffected — this is purely the HOW visual."""
+        if not self._is_fiber_target(spec):
+            return False
+        target = (spec or {}).get("target") or "the fiber"
+        material = (spec or {}).get("make_monomer", {}).get("name") or target
+        await self._publish("sim.process", {
+            "type": "wet_spinning",
+            "material": str(material)[:60],
+            "label": f"Making {target}"[:60],
+            "stages": self._process_stages(spec),
+        })
+        await self._speak(
+            "Showing how it's manufactured, sir — wet-spinning the dope through the "
+            "spinneret into the coagulation bath, then drawing and winding the fiber."
+        )
+        return True
+
+    async def show_process(self, target: str, material: str | None = None) -> dict:
+        """Standalone entry the orchestrator can call to play the creation animation
+        for a named fiber/polymer WITHOUT running the full simulate pipeline. Builds
+        a minimal spec and publishes "sim.process". Honest + fully defensive."""
+        target = str(target or "the fiber").strip()[:60] or "the fiber"
+        spec = {
+            "target": target,
+            "kind": "polymer",
+            "make_monomer": {"name": str(material or "").strip()[:60], "smiles": ""},
+        }
+        payload = {
+            "type": "wet_spinning",
+            "material": str(material or target)[:60],
+            "label": f"Making {target}"[:60],
+            "stages": self._process_stages(spec),
+        }
+        await self._publish("sim.process", payload)
+        return payload
 
     # ------------------------------------------------------------------ verdict
     @staticmethod
