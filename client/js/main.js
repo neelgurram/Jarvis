@@ -66,6 +66,7 @@ const FEATURES = [
   "./core/audio-out.js",       // Stage 3: browser TTS fallback + analyser chain
   "./core/speech-in.js",       // Stage 3: browser SR fallback
   "./stage/hologram/viewer.js",// Stage 4
+  "./stage/hologram/molecule.js", // Stage 4b: live molsim.show ball-and-stick renderer
   "./gestures/camera.js",      // Stage 5
   "./ui/panels/whiteboard/board.js", // Stage 6
   "./ui/panels/tutor.js",      // Stage 7

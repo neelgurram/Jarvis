@@ -25,12 +25,13 @@ proactive = None
 computer_control = None
 desktop_control = None
 research = None
+simulation = None
 
 
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
-        desktop_control, research
+        desktop_control, research, simulation
 
     import asyncio
 
@@ -91,6 +92,20 @@ async def startup(bus) -> None:
         research = Research(memory, router, bus)
     except Exception:
         log.exception("research engine failed to start")
+
+    try:
+        from .simulation import Simulation
+
+        simulation = Simulation(memory, router, bus)
+    except Exception:
+        log.exception("simulation engine failed to start")
+
+    try:
+        from .molecule_display import MoleculeDisplay
+
+        MoleculeDisplay(memory, router, bus)
+    except Exception:
+        log.exception("molecule display failed to start")
 
     try:
         from .resource_monitor import ResourceMonitor

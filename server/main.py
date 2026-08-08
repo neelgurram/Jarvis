@@ -49,7 +49,7 @@ log = logging.getLogger("jarvis.main")
 CLIENT_PUB_ALLOW = (
     "chat.user", "confirm.response", "gesture.event", "client.hello",
     "smarthome.command", "lab.command", "tutor.command", "teach.request",
-    "style.command", "research.request",
+    "style.command", "research.request", "simulate.request",
     "hologram.request", "hologram.state", "whiteboard.command",
     "budget.get", "telemetry.get", "memory.command", "voice.transcript",
     "voice.interrupt", "voice.command", "screen.stream", "desktop.abort",
@@ -57,9 +57,10 @@ CLIENT_PUB_ALLOW = (
 
 # Topic patterns forwarded OUT to every connected client.
 CLIENT_FWD_PATTERNS = (
-    "chat.*", "ui.*", "confirm.request", "hologram.*", "whiteboard.*",
+    "chat.*", "ui.*", "confirm.request", "hologram.*", "molsim.*", "whiteboard.*",
     "telemetry.update", "budget.*", "smarthome.*", "lab.*", "tutor.*",
-    "style.*", "research.*", "toast", "gesture.key", "memory.state", "voice.*", "screen.*",
+    "style.*", "research.*", "simulation.*", "toast", "gesture.key", "memory.state",
+    "voice.*", "screen.*",
 )
 
 

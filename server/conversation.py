@@ -88,6 +88,54 @@ async def on_chat_user(topic: str, data) -> None:
             )
             return
 
+    # Molecular lab (fires BEFORE the hologram-library fallback, since "show me"
+    # also triggers hologram intent): real 3D structures, element fusion, and
+    # visual synthesis simulation.
+    from . import wiring as _w
+
+    fuse_m = re.search(
+        r"\b(?:fuse|combine|react|bond|mix|merge)\b\s+(?P<items>.+)", text, re.I)
+    if _w.simulation and fuse_m and re.search(
+        r"\b(and|with|plus|\+)\b", fuse_m.group("items"), re.I):
+        items = _split_items(fuse_m.group("items"))
+        if len(items) >= 2:
+            await bus.publish("fuse.request", {"names": items})
+            if memory:
+                memory.add_message("user", text, session)
+            return
+
+    if _w.simulation and re.search(
+        r"\b(simulat\w+|synthesi[sz]e|create the|make (?:some |a )?\w+ (?:fluid|"
+        r"polymer|material|silk|plastic|compound)|run a simulation)\b", text, re.I,
+    ):
+        await bus.publish("simulate.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return
+
+    mol_m = re.search(
+        r"\b(?:show|pull up|project|display|bring up)\b(?:\s+me)?\s+"
+        r"(?:the\s+)?(?:molecul\w+\s+structure\s+of\s+|structure\s+of\s+|"
+        r"atom\w*\s+of\s+|molecule\w*\s+of\s+)?(?P<items>.+)", text, re.I)
+    if mol_m and not intent.hologram_object:
+        cand = _split_items(mol_m.group("items"))
+        low = text.lower()
+        explicit = ("structure" in low or "molecul" in low or "atom" in low)
+        from .molecule_display import NAME_TO_SPECIES
+
+        if explicit:
+            names = cand  # molsim's full resolver handles names + SMILES
+        else:
+            # ambiguous "show me X" — only claim it if every word is a known
+            # species, so 3D-model-library requests (rocket, gpu...) fall through.
+            known = [c for c in cand if c.lower() in NAME_TO_SPECIES]
+            names = known if known and len(known) == len(cand) else []
+        if names:
+            await bus.publish("molecule.request", {"names": names})
+            if memory:
+                memory.add_message("user", text, session)
+            return
+
     # Honest hologram fallback: a specific object was requested but isn't in
     # the library — say so plainly, never promise a projection we can't render.
     if "hologram" in intent.modules and intent.hologram_object is None:
@@ -379,6 +427,20 @@ async def on_chat_user(topic: str, data) -> None:
 
 async def on_client_hello(topic: str, data) -> None:
     await bus.publish("chat.reply", {"text": persona.greeting(), "speak": True, "tier": "local"})
+
+
+def _split_items(text: str) -> list[str]:
+    """Split 'hydrogen and oxygen', 'a, b, c', 'x with y' into clean names."""
+    import re as _re
+
+    parts = _re.split(r"\s*(?:,|\band\b|\bwith\b|\bplus\b|\+|&)\s*", text, flags=_re.I)
+    out = []
+    for p in parts:
+        p = p.strip(" .?!").strip()
+        p = _re.sub(r"^(the|a|an|some|of)\s+", "", p, flags=_re.I).strip()
+        if p and len(p) < 40:
+            out.append(p)
+    return out[:6]
 
 
 async def on_holo_state(topic: str, data) -> None:
