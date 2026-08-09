@@ -1,8 +1,15 @@
 """Conversation Core — the pipeline behind every exchange (master plan Phase 2).
 
-chat.user -> intent classify -> module opening -> memory context -> tiered LLM
--> memory write -> chat.reply. Deep-path requests get an immediate spoken
-acknowledgment ("On it, sir.") before the full answer arrives.
+chat.user -> intent classify -> module opening -> memory context -> AGENT (or a
+tiered LLM completion) -> memory write -> chat.reply. Deep-path requests get an
+immediate spoken acknowledgment ("On it, sir.") before the full answer arrives.
+
+The deterministic fast-paths below stay because they are genuinely better than a
+model round trip: instant arithmetic and time, explicit hologram verbs, DIY
+requests, safety confirmations, desktop control. But they are no longer the
+ceiling. Anything they do not claim now goes to the AGENT (server/agent.py),
+which reasons over the FULL tool catalogue and actually runs the engines instead
+of talking about them. Plain chat completion is only the fallback beneath that.
 """
 from __future__ import annotations
 
@@ -21,10 +28,33 @@ memory = None
 router = None
 style_clone = None
 tutor = None
+agent = None  # server.agent.Agent — the tool-using brain behind the fall-through
 
 # Live hologram state, reported by clients (hologram.state {object|null,
 # parts: [...]}) — the parts list feeds the LLM edit translator.
 _holo = {"object": None, "parts": []}
+
+# COMPOUND REQUESTS GO STRAIGHT TO THE AGENT. Every regex fast-path below can
+# only ever claim ONE intent, so "make me X and then test if it holds me" used to
+# be answered by the recipe engine alone — the second half silently vanished.
+# A conjunction followed by a second action verb is the reliable tell; the agent
+# handles all the parts because it can call several tools in one turn.
+_ACTION_VERBS = (
+    r"show|project|display|render|make|build|create|design|model|simulate|"
+    r"test|check|verify|compare|analy[sz]e|calculate|compute|run|teach|explain|"
+    r"research|look up|find out|write|code|draw|sketch|fuse|combine|print|"
+    r"see if|see whether|tell me if|work out|figure out"
+)
+_MULTI_INTENT_RE = re.compile(
+    rf"\b(?:and|then|after that|also|plus|,)\s+(?:then\s+|also\s+)?"
+    rf"(?:{_ACTION_VERBS})\b",
+    re.I,
+)
+
+
+def _is_compound(text: str) -> bool:
+    """True when one message asks for two or more distinct actions."""
+    return len(text.split()) >= 6 and bool(_MULTI_INTENT_RE.search(text))
 
 
 async def on_chat_user(topic: str, data) -> None:
@@ -87,6 +117,15 @@ async def on_chat_user(topic: str, data) -> None:
                 "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
             )
             return
+
+    # MULTI-PART REQUEST -> the agent, which can run several engines in one turn.
+    # Placed above the single-intent regexes on purpose: they would each grab the
+    # first half and drop the rest.
+    if agent is not None and _is_compound(text):
+        await bus.publish("chat.thinking", {"path": "deep"})
+        await bus.publish("chat.ack", {"text": persona.acknowledgment(), "speak": True})
+        await _run_agent(text, session, "deep")
+        return
 
     # Practical DIY FIRST: "how do I make web fluid with stuff from CVS" is a
     # shopping-list question, not a biotech one. This must outrank every R&D
@@ -158,7 +197,16 @@ async def on_chat_user(topic: str, data) -> None:
 
     # Honest hologram fallback: a specific object was requested but isn't in
     # the library — say so plainly, never promise a projection we can't render.
-    if "hologram" in intent.modules and intent.hologram_object is None:
+    # The AGENT gets first refusal though: this branch used to answer "I don't
+    # have a caffeine schematic" while listing "a caffeine molecule" as
+    # available, because the hard-coded species table is far narrower than what
+    # molsim can actually resolve through PubChem. The agent calls show_molecule
+    # and finds out for real instead of guessing from a list.
+    if (
+        agent is None
+        and "hologram" in intent.modules
+        and intent.hologram_object is None
+    ):
         t_low = text.lower()
         m = re.search(
             r"(?:hologram|projection|schematic|3d model)s? of (?:the |an? )?"
@@ -478,22 +526,23 @@ async def on_chat_user(topic: str, data) -> None:
             "chat.ack", {"text": persona.acknowledgment(), "speak": True}
         )
 
+    # NOTHING DETERMINISTIC CLAIMED IT -> the AGENT decides and acts.
+    # This is the important line in the file: instead of a plain chat completion
+    # that can only talk, the model now gets the full tool catalogue and really
+    # drives the engines. Plain completion survives only as the agent's own
+    # fallback when no tool-capable tier is reachable.
+    if agent is not None:
+        await _run_agent(text, session, intent.path, intent.modules)
+        return
+
     # Assemble context: persona + durable memory + style profile when asked.
     messages = [{"role": "system", "content": persona.SYSTEM_PROMPT}]
-    if _holo["object"]:
-        messages.append({
-            "role": "system",
-            "content": f"A hologram of the {_holo['object'].replace('_', ' ')} "
-                       "is currently projected on the display. If asked why, it "
-                       "was requested earlier by voice.",
-        })
+    for note in _context_notes(text, intent):
+        messages.append({"role": "system", "content": note})
     if memory:
         facts = memory.context_block(session)
         if facts:
             messages.append({"role": "system", "content": facts})
-    if intent.wants_style_clone and style_clone:
-        messages.append({"role": "system", "content": style_clone.style_prompt(text)})
-    if memory:
         messages.extend(memory.recent_messages(session, 10))
     messages.append({"role": "user", "content": text})
 
@@ -514,6 +563,68 @@ async def on_chat_user(topic: str, data) -> None:
     await bus.publish(
         "chat.reply",
         {"text": text_out, "speak": True, "tier": tier, "modules": intent.modules},
+    )
+
+
+def _context_notes(text: str, intent=None) -> list[str]:
+    """System notes the brain needs regardless of which path answers."""
+    notes: list[str] = []
+    if _holo["object"]:
+        notes.append(
+            f"A hologram of the {_holo['object'].replace('_', ' ')} is currently "
+            "projected on the display. If asked why, it was requested earlier by "
+            "voice."
+        )
+    if intent is not None and getattr(intent, "wants_style_clone", False) and style_clone:
+        try:
+            notes.append(style_clone.style_prompt(text))
+        except Exception:
+            log.exception("style prompt failed")
+    return notes
+
+
+async def _run_agent(text: str, session: str, path: str, modules=None) -> None:
+    """Hand the turn to the tool-using agent and speak whatever it concludes.
+
+    When the agent actually ran an engine, that engine has already SPOKEN its own
+    findings, so the closing line is written to the transcript silently — the user
+    hears the result once, not twice.
+    """
+    try:
+        outcome = await agent.run(
+            text, session=session, path=path, extra_context=_context_notes(text)
+        )
+    except Exception:
+        log.exception("agent failed")
+        outcome = {
+            "text": "I hit a fault while acting on that, sir. The local systems "
+                    "remain online.",
+            "tier": "offline",
+            "presented": False,
+            "tools": [],
+        }
+
+    reply = str(outcome.get("text") or "").strip()
+    if memory:
+        memory.add_message("user", text, session)
+        if reply:
+            memory.add_message("assistant", reply, session)
+        try:
+            memory.observe(text, session)
+        except Exception:
+            log.exception("memory observe failed")
+
+    if not reply:
+        return
+    await bus.publish(
+        "chat.reply",
+        {
+            "text": reply,
+            "speak": not outcome.get("presented"),
+            "tier": outcome.get("tier", "agent"),
+            "modules": list(modules or []),
+            "tools": outcome.get("tools", []),
+        },
     )
 
 

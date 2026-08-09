@@ -3,25 +3,58 @@
 Decides which brain answers each request and degrades gracefully down the tiers:
 
     live -> Perplexity (current info)          \\
-    deep -> Grok, then deep local Ollama        >  each falls through on miss/failure
-    fast -> local Ollama (small, quick)        /
+    deep -> Gemini, Grok, then deep local Ollama >  each falls through on failure
+    fast -> Gemini, then local Ollama (quick)   /
     (all fail) -> offline rule-based brain
 
-The deep path gets a FREE strong tier: a larger local model (default
-``qwen2.5:7b-instruct``) answers hard questions at zero cost when Grok has no
-key or no budget. It only fires if the model is actually installed in Ollama.
+GEMINI IS THE PRIMARY BRAIN. It is free-tier, so unlike Grok and Perplexity it
+is NOT budget-gated — a key is the only requirement — and it fronts BOTH the fast
+and the deep path. Fast requests use the same model with a low thinking budget
+and a tighter token cap; the brevity itself comes from the persona prompt. Token
+usage is logged, never billed.
+
+Below Gemini the old ladder is intact. The deep path keeps its FREE strong tier:
+a larger local model (default ``qwen2.5:7b-instruct``) answers hard questions at
+zero cost. It only fires if the model is actually installed in Ollama.
 
 Paid tiers only fire when a key is present and the budget governor permits the
 spend; on success the spend is booked. ``generate`` never raises.
+
+``generate_tools`` is the agent's entry point (server/agent.py) and DOES raise
+when no tool-capable tier is reachable, so the caller degrades to plain chat
+deliberately instead of silently pretending it acted.
 """
 from __future__ import annotations
 
 import logging
+import time
 
-from .brains import offline_brain, ollama_client, perplexity_client, xai_client
+from .brains import (
+    gemini_client,
+    offline_brain,
+    ollama_client,
+    perplexity_client,
+    xai_client,
+)
 from .config import settings
 
 log = logging.getLogger("jarvis.router")
+
+# Token ceilings per path. gemini-3.x is a thinking model: its internal thought
+# tokens draw on the same budget, so even the "fast" cap stays generous.
+_FAST_MAX_TOKENS = 3072
+_DEEP_MAX_TOKENS = 8192
+
+# How long a Gemini model sits out after a 429. The free tier's hard limit is
+# per model PER DAY, so a short bench would just burn the next request finding
+# out again; 30 minutes is a compromise between that and recovering from a
+# transient per-minute burst.
+_QUOTA_BENCH_S = 1800
+
+
+def _is_quota_error(exc: Exception) -> bool:
+    blob = str(exc)
+    return "429" in blob or "RESOURCE_EXHAUSTED" in blob or "quota" in blob.lower()
 
 
 class Router:
@@ -34,6 +67,11 @@ class Router:
         # (Ollama answered, model absent) is also cached so we don't hammer
         # /api/tags — an unreachable Ollama leaves it None to re-check later.
         self.deep_local_available: bool | None = None
+        # Cumulative Gemini usage this process. Free tier — we log, never bill.
+        self.gemini_calls: int = 0
+        self.gemini_tokens: int = 0
+        # model name -> unix time it may be tried again (free-tier 429 bench)
+        self._gemini_benched: dict[str, float] = {}
 
     async def startup(self) -> None:
         try:
@@ -42,7 +80,8 @@ class Router:
             self.ollama_model = None
         await self._deep_local_check()
         log.info(
-            "router online — local=%s deep-local=%s grok=%s perplexity=%s",
+            "router online — gemini=%s local=%s deep-local=%s grok=%s perplexity=%s",
+            settings.gemini_text_model if settings.gemini_enabled else "no key",
             self.ollama_model or "offline",
             settings.ollama_deep_model if self.deep_local_available else "absent",
             bool(settings.xai_api_key),
@@ -51,6 +90,16 @@ class Router:
 
     def describe(self) -> dict:
         return {
+            "primary": "gemini" if settings.gemini_enabled else "local",
+            "gemini_enabled": settings.gemini_enabled,
+            "gemini_model": settings.gemini_text_model,
+            "gemini_models": settings.gemini_models,
+            "gemini_benched": sorted(
+                m for m, until in self._gemini_benched.items() if until > time.time()
+            ),
+            "gemini_calls": self.gemini_calls,
+            "gemini_tokens": self.gemini_tokens,
+            "tool_calling": settings.gemini_enabled,
             "ollama_model": self.ollama_model,
             "ollama_deep_model": settings.ollama_deep_model,
             "ollama_deep_available": bool(self.deep_local_available),
@@ -65,12 +114,18 @@ class Router:
                 result = await self._try_live(messages)
                 if result is not None:
                     return result
+                result = await self._try_gemini(messages, "deep")
+                if result is not None:
+                    return result
                 result = await self._try_deep(messages)
                 if result is not None:
                     return result
                 return await self._fast(messages)
 
             if path == "deep":
+                result = await self._try_gemini(messages, "deep")
+                if result is not None:
+                    return result
                 result = await self._try_deep(messages)
                 if result is not None:
                     return result
@@ -79,13 +134,97 @@ class Router:
                     return result
                 return await self._fast(messages)
 
+            result = await self._try_gemini(messages, "fast")
+            if result is not None:
+                return result
             return await self._fast(messages)
         except Exception:
             # Absolute backstop — the pipeline must always return something.
             log.exception("router: unexpected failure, using offline brain")
             return self._offline(messages)
 
+    async def generate_tools(
+        self, messages: list[dict], tools: list[dict], path: str = "deep"
+    ) -> tuple[str, list[dict], dict, str]:
+        """One tool-calling turn for the agent loop (server/agent.py).
+
+        Returns (text, tool_calls, usage, tier). Only Gemini can do this today;
+        raises RuntimeError when no tool-capable tier is reachable so the agent
+        degrades to a plain completion rather than faking an action.
+        """
+        if not settings.gemini_enabled:
+            raise RuntimeError("no tool-capable model is configured")
+        text, calls, usage = await self._gemini_call(messages, path, tools=tools)
+        self._book_gemini(usage, "agent")
+        return text, calls, usage, "gemini"
+
     # ---- tiers -----------------------------------------------------------
+
+    async def _try_gemini(
+        self, messages: list[dict], path: str
+    ) -> tuple[str, str] | None:
+        """PRIMARY tier — free, so a key is the only gate (no budget check)."""
+        if not settings.gemini_enabled:
+            return None
+        try:
+            text, _calls, usage = await self._gemini_call(messages, path)
+        except Exception as exc:
+            log.warning("router: gemini tier failed (%s), falling through", exc)
+            return None
+        if not text:
+            return None
+        self._book_gemini(usage, path)
+        return text, "gemini"
+
+    async def _gemini_call(
+        self, messages: list[dict], path: str, tools: list[dict] | None = None
+    ) -> tuple[str, list[dict], dict]:
+        """Try each free-tier Gemini model in turn. Raises if they all refuse.
+
+        The free tier meters requests per model per day, so an exhausted primary
+        does NOT mean Gemini is unavailable — its siblings usually still answer.
+        A model that returns 429 is benched briefly so the next request doesn't
+        pay the round trip to rediscover it.
+        """
+        fast = path == "fast"
+        kwargs = dict(
+            tools=tools,
+            temperature=0.3 if tools else 0.4,
+            max_output_tokens=_FAST_MAX_TOKENS if fast else _DEEP_MAX_TOKENS,
+            thinking="low" if fast else None,
+            timeout=(60.0 if tools else 45.0) if fast else 120.0,
+        )
+        now = time.time()
+        models = settings.gemini_models
+        live = [m for m in models if self._gemini_benched.get(m, 0.0) <= now]
+        last: Exception | None = None
+        for model in live or models:  # all benched? try anyway, the bench expires
+            try:
+                return await gemini_client.generate(messages, model=model, **kwargs)
+            except Exception as exc:
+                last = exc
+                if _is_quota_error(exc):
+                    self._gemini_benched[model] = now + _QUOTA_BENCH_S
+                    log.warning(
+                        "router: gemini model %s is out of free quota — benched "
+                        "for %d min, trying the next one", model, _QUOTA_BENCH_S // 60,
+                    )
+                else:
+                    log.warning("router: gemini model %s failed (%s)", model, exc)
+        raise last or RuntimeError("no Gemini model answered")
+
+    def _book_gemini(self, usage: dict, path: str) -> None:
+        """Free tier — only ever LOG the spend, never gate on it."""
+        try:
+            total = int((usage or {}).get("total_tokens") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        self.gemini_calls += 1
+        self.gemini_tokens += total
+        log.info(
+            "router: served by gemini (%s, %s path, %d tokens; %d total this run)",
+            (usage or {}).get("model"), path, total, self.gemini_tokens,
+        )
 
     async def _try_live(self, messages: list[dict]) -> tuple[str, str] | None:
         if not settings.perplexity_api_key:

@@ -55,6 +55,21 @@ function speechNormalize(t) {
     .trim();
 }
 
+/* ---------- orb feed ----------------------------------------------------
+   speechSynthesis audio is NOT routable into WebAudio, so there is no PCM to
+   analyse for the browser voice — the orb used to fake the whole envelope.
+   The utterance events are the real signal we do get: `start`/`end` bracket the
+   speech exactly, and `boundary` fires on every word. Turning each word into a
+   pulse gives the orb genuine speech CADENCE instead of a sine wave. */
+let pending = 0;
+function speakingStart() {
+  if (pending++ === 0) JBus.emitLocal("voice.speaking_start", { source: "browser" });
+}
+function speakingEnd() {
+  pending = Math.max(0, pending - 1);
+  if (pending === 0) JBus.emitLocal("voice.speaking_end", { source: "browser" });
+}
+
 export function speak(rawText) {
   const text = speechNormalize(rawText);
   if (!text || !window.speechSynthesis) return;
@@ -64,11 +79,27 @@ export function speak(rawText) {
     if (v) u.voice = v;
     u.rate = 1.03;
     u.pitch = 0.9;
+    u.onstart = speakingStart;
+    u.onend = speakingEnd;
+    u.onerror = speakingEnd;
+    u.onboundary = (e) => {
+      if (e.name && e.name !== "word") return;
+      // longer words land harder — a crude but honest syllable proxy
+      const len = Number(e.charLength) || 4;
+      JBus.emitLocal("voice.pulse", {
+        strength: Math.min(1, 0.45 + len * 0.06), source: "browser",
+      });
+    };
     speechSynthesis.speak(u);
   }
 }
 
-export function stop() { speechSynthesis.cancel(); }
+export function stop() {
+  const wasPending = pending;
+  pending = 0;
+  speechSynthesis.cancel();
+  if (wasPending) JBus.emitLocal("voice.speaking_end", { source: "browser", interrupted: true });
+}
 
 function maybeSpeak(d) {
   if (!d?.speak) return;

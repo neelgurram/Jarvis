@@ -320,6 +320,9 @@ let animClock = 0;
 let animPlaying = false;
 let stressSnapped = false;
 let longAxis = new THREE.Vector3(1, 0, 0);
+let fitScale = 1;                       // world units per angstrom (set on build)
+const fitCenter = new THREE.Vector3();  // angstrom-space centre subtracted on build
+let lastLabel = "Molecule";             // display name of the live molecule
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -425,6 +428,10 @@ function buildMolecule(payload) {
     window.toast?.("warn", "Molecule payload had no usable atom coordinates.");
     return false;
   }
+  // Remember the fit transform so the edit layer can go back to ANGSTROMS
+  // (world = (angstrom - fitCenter) * fitScale) and bond by real distance.
+  fitScale = scale;
+  fitCenter.copy(center);
 
   // atoms as spheres (fit-scaled, centered)
   const scaledPos = [];
@@ -592,6 +599,7 @@ function show(payload) {
 
   const label = typeof payload.label === "string" && payload.label.trim()
     ? payload.label.trim() : "Molecule";
+  lastLabel = label;
   // controls must exist BEFORE the label/legend are written into them
   ensureControls();
   setLabel(label);

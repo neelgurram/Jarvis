@@ -498,6 +498,7 @@ function show(payload) {
     parts.push({
       mesh,
       part: mesh.userData.part,
+      spec: ps || {},                 // keep the source spec for re-serialisation
       home: mesh.position.clone(),
       dir: new THREE.Vector3(),
       trail: null, axis: 2, rank: 0, laneSize: 1, travel: 0.7,
@@ -1185,10 +1186,142 @@ onFrame((dt, t) => {
   layoutCallouts();
 });
 
+/* ---------- UNIVERSAL EDIT LAYER hooks (client/js/ui/edit-mode.js) ---------
+   The edit layer owns the gizmo, inspector and history; this module owns the
+   bookkeeping that only IT knows about — the explode homes/lanes, the part
+   index list, the STL serialiser. Everything here is a small, honest verb. */
+
+/** `size` arrays are per-primitive; scale them component-wise so a spec
+ *  round-trips through a gizmo scale without changing shape semantics. */
+function scaledSize(shape, size, sc) {
+  const s = arr(size).map(Number);
+  const sx = Math.abs(sc.x) || 1, sy = Math.abs(sc.y) || 1, sz = Math.abs(sc.z) || 1;
+  const iso = (sx + sy + sz) / 3;
+  switch (String(shape || "").toLowerCase()) {
+    case "box": case "cube": case "block":
+      return [num(s[0], 1) * sx, num(s[1], 1) * sy, num(s[2], 1) * sz];
+    case "cylinder": case "tube_solid":
+      return s.length >= 3
+        ? [num(s[0], .5) * sx, num(s[1], .5) * sx, num(s[2], 1) * sy]
+        : [num(s[0], .5) * sx, num(s[1], 1) * sy];
+    case "cone": case "capsule": case "pill": case "tube": case "pipe": case "hose":
+      return [num(s[0], .5) * sx, num(s[1], 1) * sy];
+    case "sphere": case "ball":
+      return [num(s[0], .5) * iso];
+    case "torus": case "ring":
+      return [num(s[0], .6) * iso, num(s[1], .18) * iso];
+    default:
+      return s.map((v) => num(v, 1) * iso);
+  }
+}
+
+/** The device span in DEVICE units (cm) — the edit layer sizes new primitives
+ *  relative to it so an added box is never a speck or a wall. */
+function deviceSpan() {
+  const k = partGroup.scale.x || 1;
+  return ENVELOPE / k;
+}
+
+/** Live spec rebuilt from what is actually on the pedestal right now. */
+function currentSpec() {
+  return {
+    name: modelName,
+    summary: (lastSpec && lastSpec.summary) || "",
+    materials_note: (lastSpec && lastSpec.materials_note) || "",
+    params: (lastSpec && lastSpec.params) || {},
+    parts: parts.map((pt, i) => {
+      const src = pt.spec || {};
+      const m = pt.mesh;
+      return {
+        id: pt.part.id || src.id || `part_${i}`,
+        name: pt.part.name,
+        function: pt.part.blurb || src.function || "",
+        group: pt.part.group || src.group || "",
+        shape: src.shape || "box",
+        size: scaledSize(src.shape, src.size, m.scale),
+        pos: [pt.home.x, pt.home.y, pt.home.z],
+        rot: [m.rotation.x, m.rotation.y, m.rotation.z],
+        color: pt.part.swatch || src.color || "#4de8ff",
+      };
+    }),
+  };
+}
+
+function editAddPart(partSpec) {
+  const mesh = buildPart(partSpec || {}, parts.length);
+  if (!mesh) return null;
+  partGroup.add(mesh);
+  parts.push({
+    mesh, part: mesh.userData.part, spec: partSpec || {},
+    home: mesh.position.clone(), dir: new THREE.Vector3(),
+    trail: null, axis: 2, rank: 0, laneSize: 1, travel: 0.7,
+  });
+  return mesh;
+}
+
+/** Remove a part WITHOUT disposing it — the edit layer's undo/reset re-attach
+ *  the very same mesh, so the geometry must stay alive. */
+function editDetach(mesh) {
+  const i = parts.findIndex((p) => p.mesh === mesh);
+  if (i < 0) return null;
+  const rec = parts[i];
+  parts.splice(i, 1);
+  partGroup.remove(mesh);
+  if (rec.trail) rec.trail.visible = false;
+  if (selected === mesh) selected = null;
+  if (hovered === mesh) hovered = null;
+  return { rec, index: i };
+}
+
+function editAttach(token) {
+  if (!token || !token.rec) return null;
+  if (parts.includes(token.rec)) return token.rec.mesh;
+  parts.splice(Math.min(token.index, parts.length), 0, token.rec);
+  partGroup.add(token.rec.mesh);
+  return token.rec.mesh;
+}
+
+/** Re-baseline home from the live position, minus the explode offset. */
+function editCommit(mesh) {
+  const pt = parts.find((p) => p.mesh === mesh);
+  if (!pt) return false;
+  pt.home.copy(mesh.position).addScaledVector(pt.dir, -explodeSpring.value * pt.travel);
+  return true;
+}
+
 /* ---------- debug/verification hook ---------- */
 window.DesignView = {
   show, clear,
   explode: (on = true) => explode(!!on),
   get parts() { return parts.length; },
   get exploded() { return isExploded(); },
+
+  __edit: {
+    kind: "design",
+    get visible() { return root.visible && parts.length > 0; },
+    get name() { return modelName; },
+    get group() { return partGroup; },
+    get spin() { return spin; },
+    setSpin(v) { spin = !!v; },
+    meshes: () => parts.map((p) => p.mesh),
+    labelOf: (m) => m?.userData?.part?.name || "Part",
+    setLabel(m, text) {
+      if (!m?.userData?.part) return;
+      m.userData.part.name = String(text || "Part");
+      const pt = parts.find((p) => p.mesh === m);
+      if (pt) pt.part = m.userData.part;
+    },
+    select: (m) => selectMesh(m || null),
+    boost: (m, v) => setBoost(m, v),
+    commitTransform: editCommit,
+    settle() { computeExplodeDirs(); buildPartList(); refreshCallouts(); syncPartList(); },
+    refreshUi() { buildPartList(); syncPartList(); refreshCallouts(); },
+    detach: editDetach,
+    attach: editAttach,
+    addPart: editAddPart,
+    deviceSpan,
+    spec: currentSpec,
+    stlBlob: exportAsciiStl,
+    slug: () => slug(modelName),
+  },
 };

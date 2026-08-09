@@ -171,6 +171,13 @@ def _try_arithmetic(text: str) -> str | None:
     expr = expr.replace("plus", "+").replace("minus", "-")
     expr = expr.replace("times", "*").replace("multiplied by", "*")
     expr = expr.replace("divided by", "/").replace("x", "*")
+    # "17% of 340" / "17 percent of 340" — the most common mental-maths question
+    # there is, and one no user should ever wait on a model for. Rewritten before
+    # the character whitelist so it survives it.
+    expr = re.sub(
+        r"(\d+(?:\.\d+)?)\s*(?:%|percent)\s+of\s+(\d+(?:\.\d+)?)",
+        r"(\1/100)*\2", expr,
+    )
     if not re.fullmatch(r"[\d\s+\-*/().]+", expr):
         return None
     if not any(op in expr for op in "+-*/") or not any(c.isdigit() for c in expr):

@@ -1,4 +1,4 @@
-/* JARVIS holographic design tokens — the definitive language (Phase 15).
+/* JARVIS holographic design tokens — the definitive language (Phase 26).
    Depths: never pure black — holograms float in deep blue air.
    All translucency derives from the four cyan alpha stops. */
 :root {
@@ -41,6 +41,20 @@
   --glass-blur: blur(14px) saturate(1.2);
   --glass-inset: inset 0 1px 0 rgba(124, 235, 255, 0.13);
 
+  /* edge-lit glass — the material every floating plate is cut from.
+     Sheen sits ON TOP of the pane; the rim is a crisp 1px luminous border. */
+  --plate: linear-gradient(158deg,
+            rgba(16, 41, 66, 0.80) 0%,
+            rgba(7, 24, 43, 0.86) 42%,
+            rgba(3, 12, 24, 0.90) 100%);
+  --plate-sheen: linear-gradient(150deg,
+            rgba(124, 235, 255, 0.14) 0%,
+            rgba(124, 235, 255, 0.03) 26%,
+            transparent 52%);
+  --rim: inset 0 0 0 1px rgba(77, 232, 255, 0.22);
+  --rim-strong: inset 0 0 0 1px rgba(77, 232, 255, 0.46);
+  --rim-top: inset 0 1px 0 rgba(190, 245, 255, 0.22);
+
   /* type */
   --f-display: "Orbitron", sans-serif;
   --f-ui: "Rajdhani", sans-serif;
@@ -64,23 +78,49 @@
   /* radii + elevation */
   --r-sm: 4px;
   --r-md: 7px;
-  --r-lg: 10px;
+  --r-lg: 12px;
+  --r-pill: 999px;
   --shadow-1: 0 6px 20px rgba(0, 0, 0, 0.45);
   --shadow-2: 0 14px 40px rgba(0, 0, 0, 0.55);
+  --shadow-3: 0 30px 80px -20px rgba(0, 0, 0, 0.85), 0 10px 28px rgba(0, 0, 0, 0.45);
   --shadow-glow: 0 0 24px rgba(77, 232, 255, 0.16);
+  --shadow-lift: 0 40px 90px -28px rgba(0, 0, 0, 0.9),
+                 0 0 46px -12px rgba(77, 232, 255, 0.30);
 
   /* layout */
   --statusbar-h: 50px;
-  --console-h: 62px;
-  --dock-w: 60px;
+  --console-h: 80px;
+  --dock-w: 62px;
+  --dock-icon: 44px;
+
+  /* 3D shell — panels are glass plates hanging in a room, not flat rectangles */
+  --perspective: 1700px;
+  --tilt-max: 3.6deg;        /* how far an off-centre plate angles toward you */
+  --depth-back: -46px;       /* how far a resting plate sits behind the focus plane */
 
   /* motion */
   --ease-holo: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-out: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.42, 0.52, 1);
   --t-fast: 0.16s;
   --t-mid: 0.24s;
+  --t-slow: 0.46s;
 
   /* head parallax (written by stage/parallax.js) */
   --parallax-x: 0px;
   --parallax-y: 0px;
+}
+
+/* The quality governor writes body.q-med / body.q-low. Heavy glass and 3D are
+   the first things to go when frames get expensive — the layout never moves. */
+body.q-low {
+  --glass-blur: blur(5px) saturate(1.1);
+  --perspective: none;
+  --tilt-max: 0deg;
+  --depth-back: 0px;
+}
+body.q-med { --glass-blur: blur(9px) saturate(1.15); --tilt-max: 2.2deg; --depth-back: -28px; }
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --tilt-max: 0deg; --depth-back: 0px; --t-slow: 0.01s; }
 }

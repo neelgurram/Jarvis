@@ -43,10 +43,10 @@
     </div>
   </header>
 
-  <!-- Z4 — dock -->
+  <!-- Z4 — dock (instrument rail; contents built by ui/shell.js) -->
   <nav id="dock"></nav>
 
-  <!-- Z2/Z3 — glass panels -->
+  <!-- Z2/Z3 — glass plates in perspective space -->
   <div id="panel-layer"></div>
 
   <!-- Z4 — HUD widgets + hologram callouts -->
@@ -57,14 +57,20 @@
   <aside id="transcript"></aside>
   <aside id="log-drawer" class="hidden"><div class="section-label">CONVERSATION LOG</div><div id="log-body"></div></aside>
 
-  <!-- bottom command console -->
+  <!-- bottom command console — the centrepiece -->
   <footer id="console">
-    <button id="mic-btn" title="Voice"><span class="mic-ico"></span></button>
-    <div id="voice-meter"><div id="voice-meter-fill"></div></div>
-    <input id="cmd-input" type="text" autocomplete="off" spellcheck="false"
-           placeholder='Speak — "Hey Jarvis…" — or type a command' />
-    <button id="exec-btn">EXECUTE</button>
-    <button id="log-btn" title="Conversation log">LOG</button>
+    <div id="cmd-suggest" class="hidden"></div>
+    <div id="console-bar">
+      <button id="mic-btn" title="Voice"><span class="mic-ico"></span></button>
+      <div id="voice-meter"><div id="voice-meter-fill"></div></div>
+      <div id="cmd-field">
+        <canvas id="voice-wave" aria-hidden="true"></canvas>
+        <input id="cmd-input" type="text" autocomplete="off" spellcheck="false"
+               placeholder='Speak — "Hey Jarvis…" — or type a command' />
+      </div>
+      <button id="exec-btn">EXECUTE</button>
+      <button id="log-btn" title="Conversation log">LOG</button>
+    </div>
   </footer>
 
   <!-- Z5 — modal + toasts -->
@@ -75,10 +81,18 @@
   <div id="boot">
     <div class="boot-grid"></div>
     <div class="boot-center">
-      <div class="boot-ring"></div>
+      <div class="boot-rings">
+        <span class="br br-1"></span>
+        <span class="br br-2"></span>
+        <span class="br br-3"></span>
+        <span class="br-core"></span>
+      </div>
       <div class="boot-word">J.A.R.V.I.S.</div>
+      <div class="boot-lines" id="boot-lines"></div>
       <div class="boot-status mono" id="boot-status">INITIALIZING</div>
     </div>
+    <div class="boot-flare"></div>
+    <div class="boot-skip mono">CLICK TO SKIP</div>
   </div>
 
   <script type="module" src="js/main.js"></script>

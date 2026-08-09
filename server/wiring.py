@@ -31,13 +31,14 @@ design_loop = None
 code_lab = None
 rnd_mode = None
 design = None
+agent = None
 
 
 async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
         desktop_control, research, simulation, scenario, design_loop, code_lab, \
-        rnd_mode, design
+        rnd_mode, design, agent
 
     import asyncio
 
@@ -196,6 +197,16 @@ async def startup(bus) -> None:
         log.exception("tool registry failed to start")
 
     try:
+        # CAPABILITY TOOLS — the real engines above, exposed to the model as a
+        # menu it can choose from. Wired after them so every target topic
+        # already has a subscriber when the agent starts calling.
+        from .tools import capabilities
+
+        capabilities.wire(bus)
+    except Exception:
+        log.exception("capability tools failed to start")
+
+    try:
         from .whiteboard_store import WhiteboardStore
 
         WhiteboardStore(memory, bus)
@@ -241,6 +252,18 @@ async def startup(bus) -> None:
     except Exception:
         log.exception("voice pipeline failed to start")
 
+    try:
+        # THE AGENT — built LAST so the full tool catalogue (built-ins, desktop
+        # control, capabilities, per-engine tools) is already registered.
+        from .agent import Agent
+        from .tools import registry
+
+        agent = Agent(memory, router, bus)
+        conversation.agent = agent
+        log.info("agent online — %d tools available", len(registry))
+    except Exception:
+        log.exception("agent failed to start — falling back to plain chat")
+
     conversation.wire()
     log.info("wiring complete")
 
@@ -254,12 +277,23 @@ async def shutdown() -> None:
         voice_pipeline.stop()
 
 
+def _tool_count() -> int:
+    try:
+        from .tools import registry
+
+        return len(registry)
+    except Exception:
+        return 0
+
+
 async def status_snapshot() -> dict:
     return {
         "name": "JARVIS",
         "user": settings.user_name,
         "memory": bool(memory),
         "router": router.describe() if router else None,
+        "agent": bool(agent),
+        "tools": _tool_count(),
         "budget": budget.status() if budget else None,
         "resources": resource_monitor.snapshot() if resource_monitor else None,
         "voice": voice_pipeline.status() if voice_pipeline else None,

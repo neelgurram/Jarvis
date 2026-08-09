@@ -133,6 +133,47 @@ export class Exploder {
     return out;
   }
 
+  /* ---------- edit-layer hooks (client/js/ui/edit-mode.js) ----------------
+     The exploder rewrites every registered part's position EVERY frame from
+     `home` + offset, so an edit that moves a part must re-baseline `home` or
+     the next frame snaps it back. These three keep that bookkeeping honest. */
+
+  /** Re-baseline a part's home from its CURRENT position, subtracting the
+   *  live explode offset so the assembled pose matches what you see. */
+  commitHome(mesh) {
+    const p = this.parts.find((q) => q.mesh === mesh);
+    if (!p) return false;
+    this.offsetOf(p, this.spring.value, _off);
+    p.home.set(
+      mesh.position.x - _off.x,
+      mesh.position.y - _off.y,
+      mesh.position.z - _off.z
+    );
+    return true;
+  }
+
+  /** Register a mesh added after prepare() (legacy radial motion). */
+  addPart(mesh, center = null) {
+    if (!mesh || this.parts.some((p) => p.mesh === mesh)) return;
+    const dir = mesh.position.clone().sub(center || _zero);
+    if (dir.lengthSq() < 1e-6) dir.set(0, 1, 0);
+    dir.normalize();
+    if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+    mesh.geometry.boundingBox.getSize(_size);
+    const dist = 0.45 + Math.max(_size.x, _size.y, _size.z) * 0.8;
+    this.parts.push({
+      mesh, home: mesh.position.clone(), dir, dist,
+      stage: null, leaderId: null, leader: null,
+    });
+  }
+
+  /** Forget a mesh the edit layer deleted (its position is no longer ours). */
+  removePart(mesh) {
+    const i = this.parts.findIndex((p) => p.mesh === mesh);
+    if (i >= 0) this.parts.splice(i, 1);
+    for (const p of this.parts) if (p.leader === mesh) p.leader = null;
+  }
+
   update(dt) {
     this.spring.update(dt);
     const a = this.spring.value;
@@ -149,3 +190,4 @@ export class Exploder {
 }
 
 const _off = new THREE.Vector3();
+const _zero = new THREE.Vector3();

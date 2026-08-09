@@ -44,9 +44,22 @@ class Settings:
     xai_model: str = os.getenv("XAI_MODEL", "grok-3-mini")
     perplexity_api_key: str = os.getenv("PERPLEXITY_API_KEY", "")
     gen3d_api_key: str = os.getenv("GEN3D_API_KEY", "")
-    # Vision — Gemini free tier lets JARVIS actually read the screen.
+    # Tier 0 — Gemini. FREE tier, so it is NOT budget-gated: it is the primary
+    # brain for both the fast and deep paths (and the only tier that can call
+    # tools, which is what powers the agent loop in server/agent.py).
+    # Vision keeps its own model name so screen-reading and reasoning can differ.
     gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
     gemini_model: str = os.getenv("GEMINI_MODEL", "gemini-flash-latest")
+    # NOTE: gemini-2.5-flash is retired and gemini-pro-latest is quota-limited.
+    # Verified working: gemini-3.5-flash, gemini-flash-latest, gemini-3-flash-preview.
+    gemini_text_model: str = os.getenv("GEMINI_MODEL_TEXT", "gemini-3.5-flash")
+    # The free tier meters requests PER MODEL PER DAY (20/day/model observed on
+    # gemini-3.5-flash), so a busy session exhausts one model while its siblings
+    # are still wide open. Falling sideways to the next name keeps the primary
+    # brain alive instead of dropping to a 3B local model that invents actions.
+    gemini_fallback_models: str = os.getenv(
+        "GEMINI_MODEL_TEXT_FALLBACKS", "gemini-flash-latest,gemini-3-flash-preview"
+    )
 
     # Budget governor — HARD caps, exactly per master plan Phase 5.
     grok_monthly_cap_usd: float = 5.00
@@ -79,7 +92,29 @@ class Settings:
     audio_input_device: str = os.getenv("JARVIS_AUDIO_IN", "")
     audio_output_device: str = os.getenv("JARVIS_AUDIO_OUT", "")
 
-    db_path: Path = field(default_factory=lambda: DATA_DIR / "jarvis.db")
+    # JARVIS_DB points the memory store somewhere else — used by throwaway
+    # verification hosts so a test run never writes into the real memory.
+    db_path: Path = field(
+        default_factory=lambda: Path(os.getenv("JARVIS_DB") or (DATA_DIR / "jarvis.db"))
+    )
+
+    @property
+    def gemini_enabled(self) -> bool:
+        """True when Gemini can serve requests — i.e. a key is configured.
+
+        Gemini is free-tier, so this is the ONLY gate: no budget check.
+        """
+        return bool(self.gemini_api_key)
+
+    @property
+    def gemini_models(self) -> list[str]:
+        """Primary text model first, then the free-tier siblings to fall back on."""
+        names = [self.gemini_text_model.strip()]
+        for name in self.gemini_fallback_models.split(","):
+            name = name.strip()
+            if name and name not in names:
+                names.append(name)
+        return [n for n in names if n]
 
 
 settings = Settings()

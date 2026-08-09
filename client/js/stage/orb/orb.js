@@ -1,26 +1,51 @@
-// Orb v2 — the JARVIS presence. Shader-displaced core, particle halo, three
-// gyroscopic rings, and the voice equator: 56 radial FFT bars that visibly
-// shape to his speech. States: idle / listening / thinking / speaking.
-// Voice level priority: local FFT (client audio) > server RMS (Piper on the
-// host) > pseudo-envelope over browser speechSynthesis (salvaged from v1).
+// Orb v3 — the JARVIS presence. Five layers that move as one organism:
+//
+//   core     dense luminous body with internal caustic veins  (bass -> swell)
+//   shell    curl-noise energy filaments flowing over it      (mid  -> turbulence)
+//   corona   particle cloud with differential rotation        (treble -> sparkle)
+//   rings    3 gyroscopic bands with swept comet heads        (motion-blur feel)
+//   ground   contact pool + bass shock rings on the plate below
+//   equator  64 radial FFT bars that visibly shape to speech
+//
+// VOICE REACTIVITY is banded, not a single scalar. Priority for the bands:
+//   1. local analyser FFT (mic while listening, or a remote TTS analyser)
+//   2. server RMS from Piper (voice.level) — real amplitude, synthetic bands
+//   3. word-boundary pulses from browser speechSynthesis (voice.pulse)
+//   4. a state-appropriate idle envelope
+//
+// STATES crossfade through a weight vec4 (idle, listening, thinking, speaking)
+// instead of snapping, so "he heard you" is a visible transition, not a jump.
+//   idle      slow breathing, tight filaments, cyan
+//   listening green-tinted attentive ripple climbing the body
+//   thinking  fast inner churn, violet accent when the deep path is running
+//   speaking  full reactive display, everything driven by the voice
+//
+// COST: all motion is in shaders. The only per-frame CPU work is 64 equator bar
+// matrices and a 64-bin FFT reduction — no loops over particles, ever.
 
 import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
 import { Quality } from "../../core/quality.js";
 import { Spring } from "../../core/spring.js";
 import { scene, onFrame, raycast } from "../stage.js";
-import { CORE_VERT, CORE_FRAG, HALO_VERT, HALO_FRAG } from "./orb-shaders.js";
+import {
+  CORE_VERT, CORE_FRAG, SHELL_VERT, SHELL_FRAG,
+  CORONA_VERT, CORONA_FRAG, RING_VERT, RING_FRAG,
+  GROUND_VERT, GROUND_FRAG,
+} from "./orb-shaders.js";
 
-const COLORS = {
-  idle: new THREE.Color(0x4de8ff),
-  listening: new THREE.Color(0x58ffb1),
-  thinking: new THREE.Color(0x4de8ff),
-  thinkingDeep: new THREE.Color(0x9d7cff),
-  speaking: new THREE.Color(0x7cebff),
+/* ---------- state palette ----------
+   Two colours per state: the body colour and a hotter accent that lives in the
+   caustic veins, the particle cores and the ground pool. The accent is what
+   keeps the orb from reading as one flat hue. */
+const STATES = {
+  idle:      { color: 0x4de8ff, accent: 0xbff4ff, energy: 0.14, glow: 0.42, ring: 1.0 },
+  listening: { color: 0x58ffb1, accent: 0xd8ffe8, energy: 0.42, glow: 0.70, ring: 1.5 },
+  thinking:  { color: 0x4de8ff, accent: 0x9d7cff, energy: 0.95, glow: 0.82, ring: 3.2 },
+  speaking:  { color: 0x7cebff, accent: 0xfff0c8, energy: 0.66, glow: 1.00, ring: 2.0 },
 };
-const ENERGY = { idle: 0.15, listening: 0.4, thinking: 0.95, speaking: 0.65 };
-const GLOW = { idle: 0.4, listening: 0.65, thinking: 0.8, speaking: 1.0 };
-const RING_SPEED = { idle: 1.0, listening: 1.6, thinking: 3.4, speaking: 2.1 };
+const DEEP_ACCENT = new THREE.Color(0xc08cff);
+const ORDER = ["idle", "listening", "thinking", "speaking"];
 
 const group = new THREE.Group();
 const HOME = new THREE.Vector3(0, 2.45, -2.2);
@@ -28,157 +53,213 @@ const SENTINEL = new THREE.Vector3(-3.4, 2.8, -2.6);
 group.position.copy(HOME);
 scene.add(group);
 
-/* ---------- core ---------- */
-const uniforms = {
-  uTime: { value: 0 },
-  uLevel: { value: 0 },
-  uEnergy: { value: ENERGY.idle },
-  uGlow: { value: GLOW.idle },
-  uColor: { value: COLORS.idle.clone() },
+/* ---------- the shared uniform block ---------- */
+const U = {
+  uTime:   { value: 0 },
+  uLevel:  { value: 0 },
+  uBass:   { value: 0 },
+  uMid:    { value: 0 },
+  uTre:    { value: 0 },
+  uEnergy: { value: STATES.idle.energy },
+  uGlow:   { value: STATES.idle.glow },
+  uPulse:  { value: 0 },
+  uColor:  { value: new THREE.Color(STATES.idle.color) },
+  uAccent: { value: new THREE.Color(STATES.idle.accent) },
+  uW:      { value: new THREE.Vector4(1, 0, 0, 0) },
 };
-const coreGeo = new THREE.IcosahedronGeometry(0.52, 4);
+
+/* ---------- layer 1: core ---------- */
 const core = new THREE.Mesh(
-  coreGeo,
+  new THREE.IcosahedronGeometry(0.40, 4),
   new THREE.ShaderMaterial({
-    uniforms, vertexShader: CORE_VERT, fragmentShader: CORE_FRAG,
+    uniforms: U, vertexShader: CORE_VERT, fragmentShader: CORE_FRAG,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
   })
 );
+core.renderOrder = 2;
 group.add(core);
 
-// wireframe pass over the same displaced surface — the visible structure
-const wire = new THREE.Mesh(
-  coreGeo,
+/* ---------- layer 2: filament shell ----------
+   DoubleSide on purpose: seeing the strands on the FAR side of the sphere
+   through the near side is what gives the orb depth instead of a painted ball. */
+const shell = new THREE.Mesh(
+  new THREE.IcosahedronGeometry(0.56, 4),
   new THREE.ShaderMaterial({
-    uniforms, vertexShader: CORE_VERT, fragmentShader: CORE_FRAG,
+    uniforms: U, vertexShader: SHELL_VERT, fragmentShader: SHELL_FRAG,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
-    wireframe: true,
+    side: THREE.DoubleSide,
   })
 );
-wire.scale.setScalar(1.004);
-group.add(wire);
+shell.renderOrder = 3;
+group.add(shell);
 
-// inner glow sprite (cheap bloom-independent halo)
-function glowTexture() {
-  const c = document.createElement("canvas");
-  c.width = c.height = 128;
-  const g = c.getContext("2d");
-  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-  grad.addColorStop(0, "rgba(191,244,255,0.5)");
-  grad.addColorStop(0.3, "rgba(77,232,255,0.16)");
-  grad.addColorStop(1, "rgba(77,232,255,0)");
-  g.fillStyle = grad;
-  g.fillRect(0, 0, 128, 128);
-  return new THREE.CanvasTexture(c);
-}
-const glowSprite = new THREE.Sprite(new THREE.SpriteMaterial({
-  map: glowTexture(), transparent: true, blending: THREE.AdditiveBlending,
-  depthWrite: false, opacity: 0.32,
-}));
-glowSprite.scale.setScalar(1.35);
-group.add(glowSprite);
-
-/* ---------- particle halo ---------- */
-let halo = null;
-function buildHalo() {
-  if (halo) { group.remove(halo); halo.geometry.dispose(); halo.material.dispose(); }
+/* ---------- layer 3: particle corona ---------- */
+let corona = null;
+function buildCorona() {
+  if (corona) {
+    group.remove(corona);
+    corona.geometry.dispose();
+    corona.material.dispose();
+  }
   const n = Quality.params.orbParticles;
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(n * 3);
   const seed = new Float32Array(n);
   const v = new THREE.Vector3();
   for (let i = 0; i < n; i++) {
-    v.randomDirection().multiplyScalar(0.6 + Math.pow(Math.random(), 2) * 0.32);
+    // biased toward the inner shell so the cloud has a dense skirt and a haze
+    const r = 0.60 + Math.pow(Math.random(), 2.2) * 0.46;
+    v.randomDirection().multiplyScalar(r);
+    // flatten slightly: an equatorial bias reads as a body with an axis
+    v.y *= 0.82;
     pos.set([v.x, v.y, v.z], i * 3);
     seed[i] = Math.random() * 100;
   }
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
-  halo = new THREE.Points(geo, new THREE.ShaderMaterial({
-    uniforms: {
-      uTime: uniforms.uTime, uLevel: uniforms.uLevel,
-      uColor: { value: uniforms.uColor.value }, uSize: { value: 2.0 },
-    },
-    vertexShader: HALO_VERT, fragmentShader: HALO_FRAG,
+  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1.6);
+  corona = new THREE.Points(geo, new THREE.ShaderMaterial({
+    uniforms: { ...U, uSize: { value: 2.3 } },
+    vertexShader: CORONA_VERT, fragmentShader: CORONA_FRAG,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
-  group.add(halo);
+  corona.renderOrder = 4;
+  group.add(corona);
 }
-buildHalo();
-Quality.onChange(buildHalo);
 
-/* ---------- gyroscopic rings ---------- */
-function ring(radius, tube, tiltX, tiltZ, opacity) {
-  const r = new THREE.Mesh(
-    new THREE.TorusGeometry(radius, tube, 6, 80),
-    new THREE.MeshBasicMaterial({
-      color: 0x4de8ff, transparent: true, opacity,
-      blending: THREE.AdditiveBlending, depthWrite: false,
-    })
-  );
+/* ---------- layer 4: gyroscopic rings ---------- */
+function ring(radius, tube, tiltX, tiltZ, opacity, speed, phase, heads) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      ...U,
+      uSpeed: { value: speed }, uPhase: { value: phase },
+      uHeads: { value: heads }, uOpacity: { value: opacity },
+    },
+    vertexShader: RING_VERT, fragmentShader: RING_FRAG,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const r = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 8, 128), mat);
   r.rotation.set(tiltX, 0, tiltZ);
+  r.renderOrder = 1;
   group.add(r);
   return r;
 }
 const rings = [
-  ring(1.0, 0.004, Math.PI / 2.2, 0.3, 0.28),
-  ring(1.12, 0.003, Math.PI / 1.7, -0.5, 0.2),
-  ring(0.9, 0.003, 0.4, Math.PI / 2.6, 0.22),
+  ring(1.00, 0.0065, Math.PI / 2.2, 0.30, 0.55, 0.28, 0.0, 1),
+  ring(1.14, 0.0045, Math.PI / 1.7, -0.50, 0.40, -0.19, 0.37, 2),
+  ring(0.88, 0.0040, 0.40, Math.PI / 2.6, 0.44, 0.24, 0.71, 1),
 ];
 
-/* ---------- voice equator: 56 FFT bars ---------- */
-const BAR_COUNT = 56;
-const barGeo = new THREE.BoxGeometry(0.018, 0.09, 0.018);
-barGeo.translate(0, 0.045, 0); // grow outward from base
+/* ---------- layer 5: ground contact pool ----------
+   Lives in world space (NOT parented to the orb) so it stays welded to the
+   plate while the orb levitates above it. */
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(1, 1),
+  new THREE.ShaderMaterial({
+    uniforms: U, vertexShader: GROUND_VERT, fragmentShader: GROUND_FRAG,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    side: THREE.DoubleSide,
+  })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.position.set(HOME.x, 0.015, HOME.z);
+ground.renderOrder = -1;
+scene.add(ground);
+
+/* ---------- equator: 64 radial FFT bars ---------- */
+const BAR_COUNT = 64;
+const barGeo = new THREE.BoxGeometry(0.013, 0.09, 0.013);
+barGeo.translate(0, 0.045, 0); // grow outward from the base
 const barMat = new THREE.MeshBasicMaterial({
-  color: 0x7cebff, transparent: true, opacity: 0.6,
+  color: 0x7cebff, transparent: true, opacity: 0.62,
   blending: THREE.AdditiveBlending, depthWrite: false,
 });
 const bars = new THREE.InstancedMesh(barGeo, barMat, BAR_COUNT);
 bars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+bars.frustumCulled = false;
 group.add(bars);
+{
+  // static per-bar tint: warm at the bass end, cool at the treble end. Set once
+  // — material.color still multiplies it, so state colour still comes through.
+  const warm = new THREE.Color(0xfff0c8), cool = new THREE.Color(0xbff4ff);
+  const c = new THREE.Color();
+  for (let i = 0; i < BAR_COUNT; i++) {
+    const f = Math.abs(((i / BAR_COUNT) * 2) % 2 - 1); // mirrored around the ring
+    bars.setColorAt(i, c.copy(warm).lerp(cool, f));
+  }
+  bars.instanceColor.needsUpdate = true;
+}
 const barDummy = new THREE.Object3D();
-const barHeights = new Float32Array(BAR_COUNT).fill(0.1);
-let fft = null;          // Uint8Array when a local analyser is live
-let fftFresh = 0;
+const barHeights = new Float32Array(BAR_COUNT).fill(0.08);
 
-/* ---------- state machine + level sources ---------- */
+function rebuildForQuality() {
+  buildCorona();
+  const detail = Quality.tier === "LOW" ? 3 : 4;
+  for (const [mesh, radius] of [[core, 0.40], [shell, 0.56]]) {
+    if (mesh.geometry.parameters?.detail === detail) continue;
+    mesh.geometry.dispose();
+    mesh.geometry = new THREE.IcosahedronGeometry(radius, detail);
+  }
+}
+Quality.onChange(rebuildForQuality);
+rebuildForQuality();
+
+/* ---------- state machine ---------- */
 let state = "idle";
 let deepThinking = false;
+
 const sLevel = new Spring(0.05, 90, 16);
-const sEnergy = new Spring(ENERGY.idle, 40, 12);
-const sGlow = new Spring(GLOW.idle, 40, 12);
+const sBass = new Spring(0, 150, 20);
+const sMid = new Spring(0, 150, 20);
+const sTre = new Spring(0, 190, 22);
+const sEnergy = new Spring(STATES.idle.energy, 40, 12);
+const sGlow = new Spring(STATES.idle.glow, 40, 12);
+const sRing = new Spring(STATES.idle.ring, 40, 12);
 const sScale = new Spring(1, 60, 14);
-const posSpring = { // spring toward home/sentinel
+const sWeight = ORDER.map((s, i) => new Spring(i === 0 ? 1 : 0, 55, 14));
+const posSpring = {
   x: new Spring(HOME.x, 40, 12), y: new Spring(HOME.y, 40, 12), z: new Spring(HOME.z, 40, 12),
 };
-const colorCurrent = COLORS.idle.clone();
-let colorTarget = COLORS.idle;
 
+const colorCurrent = new THREE.Color(STATES.idle.color);
+const accentCurrent = new THREE.Color(STATES.idle.accent);
+let colorTarget = new THREE.Color(STATES.idle.color);
+let accentTarget = new THREE.Color(STATES.idle.accent);
+
+let impulse = 0;            // decaying transient from pulse()/word boundaries
 let serverLevel = 0, serverLevelAt = 0;
+let fft = null, fftFresh = 0;
 let envT = 0;
 
 export function setState(s) {
-  if (!ENERGY[s] || s === state) return;
+  if (!STATES[s]) return;
   state = s;
-  sEnergy.target = ENERGY[s];
-  sGlow.target = GLOW[s];
-  colorTarget = s === "thinking" && deepThinking ? COLORS.thinkingDeep : COLORS[s];
+  const def = STATES[s];
+  sEnergy.target = def.energy;
+  sGlow.target = def.glow;
+  sRing.target = def.ring;
+  colorTarget.set(def.color);
+  accentTarget.set(s === "thinking" && deepThinking ? DEEP_ACCENT : new THREE.Color(def.accent));
+  ORDER.forEach((name, i) => { sWeight[i].target = name === s ? 1 : 0; });
+}
+export function getState() { return state; }
+
+/** Transient kick: a word landing, a barge-in, a manual poke. 0..1-ish. */
+export function pulse(strength = 1) {
+  impulse = Math.min(1.4, Math.max(impulse, Number(strength) || 0));
 }
 
-function speechEnvelope(dt) { // salvaged v1 cadence for browser TTS
-  envT += dt;
-  const cadence = 0.55 + 0.45 * Math.sin(envT * 9.1) * Math.sin(envT * 3.7 + 1.3);
-  const pause = Math.sin(envT * 0.9) > 0.92 ? 0.15 : 1;
-  return Math.max(0.08, cadence * pause);
-}
-
+/* ---------- level + band sources ---------- */
 JBus.on("voice.level", (d) => {
-  serverLevel = Math.max(0, Math.min(1, d.level || 0));
+  serverLevel = Math.max(0, Math.min(1, d?.level || 0));
   serverLevelAt = performance.now();
 });
-JBus.on("voice.fft", (d) => { fft = d.bins; fftFresh = performance.now(); });
-JBus.on("voice.listening", (d) => setState(d.on ? "listening" : "idle"));
+JBus.on("voice.fft", (d) => {
+  if (d?.bins?.length) { fft = d.bins; fftFresh = performance.now(); }
+});
+JBus.on("voice.pulse", (d) => pulse(d?.strength ?? 0.8));
+JBus.on("voice.listening", (d) => setState(d?.on ? "listening" : "idle"));
 JBus.on("voice.speaking_start", () => setState("speaking"));
 JBus.on("voice.speaking_end", () => { if (state === "speaking") setState("idle"); });
 JBus.on("chat.thinking", (d) => {
@@ -187,12 +268,54 @@ JBus.on("chat.thinking", (d) => {
 });
 JBus.on("chat.reply", () => { if (state === "thinking") setState("idle"); });
 
-// Browser-TTS fallback: poll speechSynthesis (no other signal exists for it).
+// Browser-TTS safety net: the utterance events in audio-out.js are the real
+// signal, this only catches speech started by some other path.
 setInterval(() => {
   if (window.speechSynthesis?.speaking && state !== "speaking") setState("speaking");
   else if (!window.speechSynthesis?.speaking && state === "speaking" &&
-           performance.now() - serverLevelAt > 400) setState("idle");
+           performance.now() - serverLevelAt > 500) setState("idle");
 }, 150);
+
+/** Reduce a live FFT into bass/mid/treble. 64 bins over ~11 kHz (Piper) or
+ *  ~24 kHz (mic): the splits below land roughly on voice fundamentals,
+ *  formants, and sibilance. One pass, no allocation. */
+const band = { bass: 0, mid: 0, tre: 0, all: 0 };
+function readBands(bins) {
+  const n = bins.length;
+  const b1 = Math.max(2, Math.round(n * 0.09));
+  const b2 = Math.max(b1 + 2, Math.round(n * 0.30));
+  const b3 = Math.max(b2 + 2, Math.round(n * 0.72));
+  let s0 = 0, s1 = 0, s2 = 0, sa = 0;
+  for (let i = 0; i < n; i++) {
+    const v = bins[i];
+    sa += v;
+    if (i < b1) s0 += v;
+    else if (i < b2) s1 += v;
+    else if (i < b3) s2 += v;
+  }
+  band.bass = Math.min(1, (s0 / b1 / 255) * 1.5);
+  band.mid = Math.min(1, (s1 / (b2 - b1) / 255) * 2.2);
+  band.tre = Math.min(1, (s2 / (b3 - b2) / 255) * 3.2);
+  band.all = Math.min(1, (sa / n / 255) * 1.9);
+  return band;
+}
+
+/** No analyser: build plausible bands from whatever scalar we do have, so the
+ *  orb still behaves like it is hearing something rather than flatlining. */
+function synthBands(level, t) {
+  band.all = level;
+  band.bass = level * (0.72 + 0.28 * Math.sin(t * 3.1));
+  band.mid = level * (0.44 + 0.36 * Math.sin(t * 7.3 + 1.2));
+  band.tre = level * (0.22 + 0.30 * Math.abs(Math.sin(t * 13.7)));
+  return band;
+}
+
+function speechEnvelope(dt) { // cadence for browser TTS (no PCM to analyse)
+  envT += dt;
+  const cadence = 0.55 + 0.45 * Math.sin(envT * 9.1) * Math.sin(envT * 3.7 + 1.3);
+  const pause = Math.sin(envT * 0.9) > 0.92 ? 0.15 : 1;
+  return Math.max(0.08, cadence * pause);
+}
 
 /* ---------- sentinel post (hologram active -> orb steps aside) ---------- */
 let sentinel = false;
@@ -210,81 +333,118 @@ JBus.on("hologram.closed", () => setSentinel(false));
 /* ---------- interactions ---------- */
 addEventListener("click", (e) => {
   if (e.target !== document.getElementById("stage-canvas")) return;
-  const hits = raycast(e.clientX, e.clientY, [core]);
-  if (hits.length) document.getElementById("cmd-input")?.focus();
+  if (raycast(e.clientX, e.clientY, [core, shell]).length) {
+    pulse(1);
+    document.getElementById("cmd-input")?.focus();
+  }
 });
 addEventListener("dblclick", (e) => {
   if (e.target !== document.getElementById("stage-canvas")) return;
-  if (raycast(e.clientX, e.clientY, [core]).length) setSentinel(!sentinel);
+  if (raycast(e.clientX, e.clientY, [core, shell]).length) setSentinel(!sentinel);
 });
 
 /* ---------- frame ---------- */
+const _drift = new THREE.Euler();
 onFrame((dt, t) => {
-  uniforms.uTime.value = t;
-
-  // level priority: fresh FFT > fresh server RMS > envelope/idle
+  U.uTime.value = t;
   const now = performance.now();
-  let target;
+
+  // ---- level + bands, in priority order
+  let b;
   if (fft && now - fftFresh < 200) {
-    let sum = 0;
-    for (let i = 0; i < fft.length; i++) sum += fft[i];
-    target = Math.min(1, (sum / fft.length / 255) * 1.8);
+    b = readBands(fft);
   } else if (now - serverLevelAt < 300) {
-    target = serverLevel;
+    b = synthBands(serverLevel, t);
   } else if (state === "speaking") {
-    target = speechEnvelope(dt);
+    b = synthBands(speechEnvelope(dt), t);
   } else if (state === "listening") {
-    target = 0.16 + 0.06 * Math.sin(t * 2.2);
+    b = synthBands(0.16 + 0.06 * Math.sin(t * 2.2), t);
   } else if (state === "thinking") {
-    target = 0.3 + 0.12 * Math.sin(t * 12);
+    b = synthBands(0.30 + 0.12 * Math.sin(t * 12), t);
   } else {
-    target = 0.05 + 0.03 * Math.sin(t * 1.1);
+    b = synthBands(0.05 + 0.03 * Math.sin(t * 1.1), t);
   }
-  sLevel.target = target;
 
-  sLevel.update(dt); sEnergy.update(dt); sGlow.update(dt); sScale.update(dt);
+  impulse = Math.max(0, impulse - dt * 2.6);
+  sLevel.target = Math.min(1, b.all + impulse * 0.35);
+  sBass.target = Math.min(1, b.bass + impulse * 0.45);
+  sMid.target = Math.min(1, b.mid + impulse * 0.25);
+  sTre.target = Math.min(1, b.tre + impulse * 0.30);
+
+  sLevel.update(dt); sBass.update(dt); sMid.update(dt); sTre.update(dt);
+  sEnergy.update(dt); sGlow.update(dt); sRing.update(dt); sScale.update(dt);
   posSpring.x.update(dt); posSpring.y.update(dt); posSpring.z.update(dt);
-  uniforms.uLevel.value = sLevel.value;
-  uniforms.uEnergy.value = sEnergy.value;
-  uniforms.uGlow.value = sGlow.value;
-  colorCurrent.lerp(colorTarget, Math.min(1, dt * 5));
-  uniforms.uColor.value.copy(colorCurrent);
-  barMat.color.copy(colorCurrent);
-  rings.forEach((r) => r.material.color.copy(colorCurrent));
-  glowSprite.material.opacity = 0.12 + sGlow.value * 0.12 + sLevel.value * 0.1;
-  glowSprite.scale.setScalar(1.2 + sLevel.value * 0.45);
 
-  // position + levitation + scale
-  group.position.set(
-    posSpring.x.value,
-    posSpring.y.value + 0.07 * Math.sin(t * 0.9),
-    posSpring.z.value
+  U.uLevel.value = sLevel.value;
+  U.uBass.value = sBass.value;
+  U.uMid.value = sMid.value;
+  U.uTre.value = sTre.value;
+  U.uEnergy.value = sEnergy.value;
+  U.uGlow.value = sGlow.value;
+  U.uPulse.value = impulse;
+
+  // state weights crossfade -> shader behaviour crossfades
+  const w = U.uW.value;
+  w.set(
+    sWeight[0].update(dt), sWeight[1].update(dt),
+    sWeight[2].update(dt), sWeight[3].update(dt)
   );
+
+  colorCurrent.lerp(colorTarget, Math.min(1, dt * 5));
+  accentCurrent.lerp(accentTarget, Math.min(1, dt * 5));
+  U.uColor.value.copy(colorCurrent);
+  U.uAccent.value.copy(accentCurrent);
+  barMat.color.copy(colorCurrent);
+  barMat.opacity = 0.42 + sLevel.value * 0.35;
+
+  // ---- position: levitation + a slow figure-drift so it never sits still
+  const gx = posSpring.x.value + Math.sin(t * 0.31) * 0.035;
+  const gy = posSpring.y.value + Math.sin(t * 0.9) * 0.06 + Math.sin(t * 0.23) * 0.03;
+  const gz = posSpring.z.value + Math.cos(t * 0.27) * 0.03;
+  group.position.set(gx, gy, gz);
   group.scale.setScalar(sScale.value);
-  group.rotation.y += dt * 0.25;
 
-  // rings
-  const rs = RING_SPEED[state] || 1;
-  rings[0].rotation.y += dt * 0.5 * rs;
-  rings[0].rotation.x += dt * 0.11 * rs;
-  rings[1].rotation.y -= dt * 0.34 * rs;
-  rings[1].rotation.z += dt * 0.2 * rs;
-  rings[2].rotation.x += dt * 0.42 * rs;
+  // drifting rotation on all three axes — an orb that only spins on Y is a ball
+  group.rotation.y += dt * (0.16 + sEnergy.value * 0.22);
+  _drift.set(
+    Math.sin(t * 0.17) * 0.16,
+    group.rotation.y,
+    Math.sin(t * 0.13 + 1.7) * 0.12
+  );
+  group.rotation.x = _drift.x;
+  group.rotation.z = _drift.z;
 
-  // voice equator bars
+  // ---- ground pool tracks the orb in world space
+  const gs = sScale.value;
+  ground.position.set(gx, 0.015, gz);
+  ground.scale.setScalar((3.0 + sLevel.value * 0.9 + impulse * 0.6) * gs);
+
+  // ---- rings: real mechanical tumble on top of the shader sweep
+  const rs = sRing.value;
+  rings[0].rotation.y += dt * 0.42 * rs;
+  rings[0].rotation.x += dt * 0.09 * rs;
+  rings[1].rotation.y -= dt * 0.28 * rs;
+  rings[1].rotation.z += dt * 0.17 * rs;
+  rings[2].rotation.x += dt * 0.35 * rs;
+  rings[2].rotation.y += dt * 0.06 * rs;
+
+  // ---- equator bars: the literal readout of his voice
+  const live = fft && now - fftFresh < 200;
   const level = sLevel.value;
   for (let i = 0; i < BAR_COUNT; i++) {
     const a = (i / BAR_COUNT) * Math.PI * 2;
     let h;
-    if (fft && now - fftFresh < 200) {
-      const bin = Math.floor((i / BAR_COUNT) * fft.length);
-      h = 0.06 + (fft[bin] / 255) * 0.55;
+    if (live) {
+      // mirror the spectrum across the ring so both sides read symmetrically
+      const k = i < BAR_COUNT / 2 ? i : BAR_COUNT - 1 - i;
+      const bin = Math.min(fft.length - 1, Math.floor((k / (BAR_COUNT / 2)) * fft.length * 0.75));
+      h = 0.05 + (fft[bin] / 255) * 0.52;
     } else {
-      h = 0.06 + level * 0.5 *
+      h = 0.05 + level * 0.46 *
         Math.abs(Math.sin(a * 3 + t * (state === "speaking" ? 10 : 2.4) + Math.sin(i)));
     }
     barHeights[i] += (h - barHeights[i]) * Math.min(1, dt * 18);
-    barDummy.position.set(Math.cos(a) * 0.72, 0, Math.sin(a) * 0.72);
+    barDummy.position.set(Math.cos(a) * 0.70, Math.sin(t * 0.8 + a * 2) * 0.012, Math.sin(a) * 0.70);
     // yaw -a then roll -90°: the bar's growth axis (+Y) points radially outward
     barDummy.rotation.set(0, -a, -Math.PI / 2);
     barDummy.scale.set(1, barHeights[i] / 0.09, 1);
@@ -294,4 +454,4 @@ onFrame((dt, t) => {
   bars.instanceMatrix.needsUpdate = true;
 });
 
-window.JarvisOrb = { setState, setSentinel };
+window.JarvisOrb = { setState, getState, setSentinel, pulse };
