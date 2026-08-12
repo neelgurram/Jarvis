@@ -43,7 +43,9 @@
     </div>
   </header>
 
-  <!-- Z4 — dock (instrument rail; contents built by ui/shell.js) -->
+  <!-- Z4 — dock (instrument rail; contents built by ui/shell.js).
+       Hidden by default (body.declutter); the left hot-zone slides it in. -->
+  <div id="dock-edge" aria-hidden="true"></div>
   <nav id="dock"></nav>
 
   <!-- Z2/Z3 — glass plates in perspective space -->

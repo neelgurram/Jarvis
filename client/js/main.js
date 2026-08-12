@@ -7,6 +7,7 @@ import { JBus } from "./core/bus.js";
 import { Quality } from "./core/quality.js";
 import { Sound } from "./core/sound.js";
 import "./ui/lock.js";
+import "./ui/fx.js";
 import "./ui/shell.js";
 import "./ui/toast.js";
 import "./ui/confirm.js";
@@ -35,29 +36,67 @@ if (SIM_DISPLAY) {
   document.body.classList.add("sim-display");
   document.title = "J.A.R.V.I.S. — SIMULATION";
 }
+// Declutter: on the main workspace the dock hides off the left edge and slides
+// in only when the pointer reaches the left rail. Panels also open on command.
+if (!HOLO_DISPLAY) document.body.classList.add("declutter");
 
-/* ---------- boot sequence (<2.5s, click to skip) ---------- */
+/* ---------- boot sequence (rings converge -> systems type -> ONLINE flare)
+   Under 3s end to end, skippable with a click or any key. Every timer is
+   registered so a skip cancels the whole reel instead of firing into a
+   removed DOM. ---------- */
 const boot = document.getElementById("boot");
 const bootStatus = document.getElementById("boot-status");
+const bootLines = document.getElementById("boot-lines");
+// [rail label, status line]
 const BOOT_LINES = [
-  "INITIALIZING CORE",
-  "LINKING EVENT BUS",
-  "CALIBRATING HOLOGRAPHIC STAGE",
-  "SYSTEMS NOMINAL",
+  ["REACTOR CORE", "INITIALIZING CORE"],
+  ["EVENT BUS", "LINKING EVENT BUS"],
+  ["HOLO STAGE", "CALIBRATING HOLOGRAPHIC STAGE"],
+  ["SENSOR ARRAY", "SYSTEMS NOMINAL"],
 ];
 let bootDone = false;
+const bootTimers = [];
+const at = (ms, fn) => { bootTimers.push(setTimeout(fn, ms)); };
 
 function finishBoot() {
   if (bootDone) return;
   bootDone = true;
+  bootTimers.forEach(clearTimeout);
+  bootTimers.length = 0;
   boot.classList.add("done");
-  setTimeout(() => boot.remove(), 600);
+  setTimeout(() => boot.remove(), 620);
 }
 boot.addEventListener("click", finishBoot);
-BOOT_LINES.forEach((line, i) =>
-  setTimeout(() => { if (!bootDone) bootStatus.textContent = line; }, 350 * i)
-);
-setTimeout(finishBoot, 350 * BOOT_LINES.length + 500);
+addEventListener("keydown", finishBoot, { once: true });
+
+function typeInto(el, text) {
+  el.textContent = "";
+  for (let i = 0; i < text.length; i++) {
+    at(15 * i, () => { el.textContent = text.slice(0, i + 1); });
+  }
+}
+
+const BOOT_T0 = 560;   // rings have converged by here
+const BOOT_STEP = 350;
+BOOT_LINES.forEach(([label, status], i) => {
+  at(BOOT_T0 + i * BOOT_STEP, () => {
+    if (bootDone || !bootLines) return;
+    bootStatus.textContent = status;
+    const row = document.createElement("div");
+    row.className = "boot-line";
+    row.innerHTML = `<span class="bl-txt"></span><span class="bl-ok">✓</span>`;
+    bootLines.appendChild(row);
+    typeInto(row.querySelector(".bl-txt"), label);
+    at(BOOT_STEP * 0.7, () => row.classList.add("ok"));
+  });
+});
+const BOOT_ONLINE = BOOT_T0 + BOOT_LINES.length * BOOT_STEP + 100; // ~2.06s
+at(BOOT_ONLINE, () => {
+  boot.classList.add("online");
+  bootStatus.textContent = "J.A.R.V.I.S. ONLINE";
+  Sound.wake();
+});
+at(BOOT_ONLINE + 660, finishBoot);
 
 /* ---------- statusbar ---------- */
 const linkChip = document.getElementById("link-chip");
@@ -97,6 +136,7 @@ const FEATURES = [
   "./ui/hud.js",
   "./ui/gesture-key.js",
   "./ui/dropzone.js",         // Phase 25: drop/paste an image -> hologram
+  "./ui/edit-mode.js",        // UNIVERSAL EDIT: gizmo + inspector over ANY subject
 ];
 for (const path of FEATURES) {
   import(path).catch((e) => {

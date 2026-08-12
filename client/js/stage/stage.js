@@ -25,7 +25,7 @@ const canvas = document.getElementById("stage-canvas");
 
 export const renderer = new THREE.WebGLRenderer({
   canvas, alpha: true, antialias: true, powerPreference: "high-performance",
-  stencil: false,
+  stencil: false, preserveDrawingBuffer: true,
 });
 renderer.setClearColor(0x000000, 0);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -173,6 +173,19 @@ function loop() {
 
 applySize();
 loop();
+
+// Debug capture: force N rendered frames even when the tab is hidden, so an
+// offscreen preview can be screenshotted via stage-canvas.toDataURL(). Advances
+// time so animated layers (orb glow, motion) show real motion, not frame 0.
+window.__renderOnce = (frames = 30) => {
+  for (let i = 0; i < frames; i++) {
+    const dt = 0.016, t = clock.elapsedTime + dt;
+    clock.elapsedTime = t;
+    for (const fn of frameHooks) { try { fn(dt, t); } catch (e) {} }
+    camera.lookAt(lookTarget);
+    if (postfx?.enabled?.()) postfx.render(dt); else renderer.render(scene, camera);
+  }
+};
 
 /* ---------- assemble the stage ---------- */
 import("./environment.js").catch((e) => console.error("[stage] environment", e));

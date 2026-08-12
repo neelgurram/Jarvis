@@ -164,6 +164,30 @@ body {
   transform: translate3d(calc(var(--parallax-x) * 0.35), calc(var(--parallax-y) * 0.35), 0);
   overflow: hidden;
 }
+/* DECLUTTER: the dock hides off the left edge and slides in only when the
+   pointer reaches the left rail (#dock-edge) or hovers the dock itself. The
+   workspace stays clean; panels also open on command ("open the whiteboard"). */
+#dock { transition: transform .34s var(--ease-holo), opacity .28s ease; }
+#dock-edge {
+  position: fixed; left: 0; top: var(--statusbar-h); bottom: var(--console-h);
+  width: 18px; z-index: 41;
+}
+#dock-edge::after {   /* a faint "there's a menu here" hint tab */
+  content: ""; position: absolute; left: 0; top: 50%; transform: translateY(-50%);
+  width: 3px; height: 46px; border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, transparent, var(--a-border-strong), transparent);
+  opacity: .5; transition: opacity .2s;
+}
+#dock-edge:hover::after { opacity: 0; }
+body.declutter #dock {
+  transform: translate3d(-128%, 0, 0); opacity: 0; pointer-events: none;
+}
+body.declutter #dock-edge:hover ~ #dock,
+body.declutter #dock:hover {
+  transform: translate3d(0, 0, 0); opacity: 1; pointer-events: auto;
+}
+.holo-display #dock-edge, .sim-display #dock-edge { display: none; }
+
 /* rail spine — a hairline of light down the centre of the dock */
 #dock::before {
   content: ""; position: absolute; left: 50%; top: 10px; bottom: 10px; width: 1px;
@@ -257,7 +281,9 @@ body {
 }
 .panel {
   position: absolute; min-width: 320px; min-height: 220px; pointer-events: auto;
-  --tilt: 0deg;
+  /* --tiltx is written inline by ui/shell.js from the plate's x position; these
+     rules must be able to override it, hence the indirection through --tilt. */
+  --tilt: var(--tiltx, 0deg);
   --z: var(--depth-back);
   background: var(--plate);
   border: 0; border-radius: var(--r-lg);
@@ -479,6 +505,7 @@ body {
 }
 #cmd-suggest.hidden { display: none !important; }
 .cmd-chip {
+  position: relative; overflow: hidden;
   pointer-events: auto; cursor: pointer;
   padding: 5px 13px; border-radius: var(--r-pill);
   background: rgba(4,16,31,0.82); border: 1px solid var(--a-hairline);

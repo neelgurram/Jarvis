@@ -156,26 +156,28 @@ ${ORB_LIB}
 void main() {
   vec3 N = normalize(vNormal);
   vec3 V = normalize(vView);
-  float ndv = abs(dot(N, V));
-  float fres = pow(1.0 - ndv, 2.3);
-  float inner = ndv * ndv;                       // dense through the middle
   float t = uTime;
+  float ndv = clamp(dot(N, V), 0.0, 1.0);
+  float fres = pow(1.0 - ndv, 2.6);              // crisp silhouette rim
+  float core = pow(ndv, 1.35);                    // dense, bright through the middle
 
-  // internal caustics: two ridged noise fields sliding through each other
-  vec3 cp = vObj * 3.3 + vec3(0.0, t * 0.21, 0.0);
-  float c1 = snoise(cp + vec3(t * 0.17, 0.0, -t * 0.13));
-  float c2 = snoise(cp * 2.05 - vec3(t * 0.33));
-  float caustic = ridge(c1 * 0.72 + c2 * 0.34, 5.0);
+  // A DEFINED GLOWING BALL: a cyan body that brightens to a hot accent-tinted
+  // centre, with a bright rim so the sphere shape always reads. Kept COLOURED —
+  // never allowed to blow to flat white (which is what read as a fuzzy blob).
+  float heat = 0.55 + uGlow * 0.40 + uLevel * 0.55 + uPulse * 0.45;
+  vec3 body = mix(uColor * 0.30, uColor, core);
+  vec3 hot  = mix(uColor, uAccent, pow(core, 3.0)) * (0.65 + heat * 0.85);
+  vec3 col  = mix(body, hot, pow(core, 2.0));
+  col += uAccent * fres * 0.55;                  // luminous rim
+  // a slow internal shimmer so it feels alive, not static — smooth, not sparkly
+  vec3 cp = vObj * 2.1 + vec3(0.0, t * 0.14, 0.0);
+  float shimmer = 0.5 + 0.5 * snoise(cp);
+  col += uColor * shimmer * 0.07 * (0.5 + uLevel);
+  // listening ripple, kept subtle
+  col += uColor * uW.y * 0.10 * sin(vObj.y * 10.0 - t * 3.2);
 
-  float heat = 0.24 + uGlow * 0.30 + uLevel * 0.32;
-  vec3 col = uColor * (0.18 + inner * 0.36 * heat + fres * 0.58);
-  col += mix(uColor, uAccent, 0.55) * caustic * (0.24 + uLevel * 0.50 + uW.z * 0.28);
-  col += uAccent * pow(inner, 6.0) * (0.16 + uBass * 0.40 + uPulse * 0.30);
-  col += uColor * max(vDisp, 0.0) * uLevel * 0.10;
-
-  float a = 0.09 + inner * 0.40 + fres * 0.40 + caustic * 0.22;
-  a *= 0.55 + uGlow * 0.45;
-  gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
+  float a = clamp(0.88 + fres * 0.12, 0.0, 1.0); // solid body + glowing rim
+  gl_FragColor = vec4(col, a);
   // stage.js runs ACES + sRGB output — custom shaders must encode themselves.
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

@@ -70,10 +70,12 @@ const U = {
 
 /* ---------- layer 1: core ---------- */
 const core = new THREE.Mesh(
-  new THREE.IcosahedronGeometry(0.40, 4),
+  new THREE.IcosahedronGeometry(0.46, 5),
   new THREE.ShaderMaterial({
+    // NORMAL blending + depthWrite = a SOLID sphere (additive can only ever make
+    // a fuzzy light-blob). The glow lives in the halo layers around it.
     uniforms: U, vertexShader: CORE_VERT, fragmentShader: CORE_FRAG,
-    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    transparent: true, blending: THREE.NormalBlending, depthWrite: true,
   })
 );
 core.renderOrder = 2;
@@ -91,6 +93,9 @@ const shell = new THREE.Mesh(
   })
 );
 shell.renderOrder = 3;
+// The additive filament shell was the main "fuzz" that stopped the orb reading
+// as a clean ball. Off by default — the solid core + glow halo carry the look.
+shell.visible = false;
 group.add(shell);
 
 /* ---------- layer 3: particle corona ---------- */
@@ -119,11 +124,14 @@ function buildCorona() {
   geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
   geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1.6);
   corona = new THREE.Points(geo, new THREE.ShaderMaterial({
-    uniforms: { ...U, uSize: { value: 2.3 } },
+    // A thin sparkle skirt only — dialled right down so it never fuzzes the
+    // sphere's silhouette (that haze is what stopped it reading as a ball).
+    uniforms: { ...U, uSize: { value: 1.25 } },
     vertexShader: CORONA_VERT, fragmentShader: CORONA_FRAG,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
   corona.renderOrder = 4;
+  corona.visible = false;   // sparkle cloud off — it hazed the silhouette
   group.add(corona);
 }
 

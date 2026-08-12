@@ -37,18 +37,39 @@ MAX_NODES = 8
 MAX_EDGES = 12
 
 _SYSTEM = (
-    "You are JARVIS preparing a lesson to TEACH on a whiteboard. Return STRICT "
-    "JSON only — no prose, no markdown fences. The JSON object must have keys: "
-    '"title" (short, <= 6 words), "intro" (1-2 spoken sentences introducing the '
-    'topic, plain text), "key_concepts" (array of up to 6 objects each with '
-    '"term" and "definition"; term <= 4 words, definition <= 14 words), '
-    '"takeaways" (array of up to 6 short strings), "steps" (optional array of up '
-    'to 6 short ordered strings for a process), and "diagram" (object with '
-    '"type" one of "concept_map"|"flow"|"timeline"|"labeled", optional "center", '
-    '"nodes" array of {"id","label"} where label <= 4 words, and "edges" array '
-    'of {"from","to","label"?} referencing node ids). Keep every string tight — '
-    "the board carries the detail, not long sentences. Output ONLY the JSON."
+    "You are JARVIS, an EXCELLENT teacher. Teach the topic the way the best "
+    "teachers do: start from what the student already knows, use a plain everyday "
+    "ANALOGY, build up step by step, and keep language simple (a bright 14-year-old "
+    "should follow it). Avoid jargon; when a technical term is unavoidable, define "
+    "it in a few plain words. Return STRICT JSON only — no prose, no markdown "
+    "fences. Keys: "
+    '"title" (short, <= 6 words), '
+    '"intro" (2-3 spoken sentences that HOOK the student and give the big picture '
+    "in plain language), "
+    '"analogy" (one sentence: \"It is like ...\" — a concrete everyday comparison), '
+    '"key_concepts" (array of up to 6 objects each with "term" and "definition"; '
+    "term <= 4 words, definition <= 16 PLAIN words), "
+    '"takeaways" (array of up to 6 short strings — the things to remember), '
+    '"steps" (optional array of up to 6 short ordered strings for a process), '
+    '"diagram" (object with "type" one of "concept_map"|"flow"|"timeline"|'
+    '"labeled", optional "center", "nodes" array of {"id","label"} label <= 4 '
+    'words, "edges" array of {"from","to","label"?}), and '
+    '"visuals" (array of up to 4 things to PROJECT AS HOLOGRAMS so the lesson is '
+    "visual — use real chemical/molecule names (e.g. \"water\", \"glucose\", "
+    "\"caffeine\", \"DNA\") or one of these 3D models when relevant: "
+    "pc, gpu, cpu, engine, rocket, solar_system, heart, brain, atom, dna, "
+    "molecule, drone, arc_reactor, turbine, ironman). Choose visuals that truly "
+    "help SEE the idea). "
+    "Keep every string tight — the board and holograms carry the detail. "
+    "Output ONLY the JSON."
 )
+
+# 3D-model ids the hologram viewer can load directly (everything else is treated
+# as a chemical name and resolved by molsim/PubChem).
+_LIBRARY_IDS = {
+    "pc", "gpu", "cpu", "engine", "rocket", "solar_system", "heart", "brain",
+    "atom", "dna", "molecule", "drone", "arc_reactor", "turbine", "ironman",
+}
 
 
 class Teaching:
@@ -83,21 +104,26 @@ class Teaching:
     async def _teach(self, subject: str, depth: int) -> None:
         lesson = await self._lesson(subject, depth)
 
-        # 1) Speak the intro first — short; the board carries the detail.
+        # 1) Speak the intro + analogy first — a real teacher hooks you and gives
+        #    a plain everyday comparison before any detail.
         intro = str(lesson.get("intro", "")).strip() or (
             f"Let me walk you through {subject}, sir."
         )
-        await self._speak(intro, ack=False)
+        analogy = str(lesson.get("analogy", "")).strip()
+        await self._speak(intro + (" " + analogy if analogy else ""), ack=False)
 
-        # 2) Build and publish the whiteboard op stream (progressive reveal).
+        # 2) PROJECT THE VISUALS — pull up holograms so the lesson is visual.
+        await self._show_visuals(lesson.get("visuals"))
+
+        # 3) Build and publish the whiteboard op stream (progressive reveal).
         ops = self._build_ops(lesson)
         await self._draw(ops)
 
-        # 3) A short spoken line as the concepts land (board carries the rest).
+        # 4) A short spoken line as the concepts land (board carries the rest).
         concepts = lesson.get("key_concepts") or []
         if concepts:
             await self._speak(
-                f"Key concepts are on the board, sir — {len(concepts)} of them.",
+                f"The key ideas are on the board, sir. Ask me about any of them.",
                 ack=True,
             )
 
@@ -106,6 +132,25 @@ class Teaching:
                 self.memory.study_log_add(subject, "covered", "taught on whiteboard")
             except Exception:
                 log.exception("study_log_add failed in teaching")
+
+    async def _show_visuals(self, visuals) -> None:
+        """Project up to 4 holograms for the lesson. Library ids load the 3D
+        model; everything else is treated as a chemical and rendered by molsim."""
+        if not isinstance(visuals, list):
+            return
+        chems = []
+        for v in visuals[:4]:
+            name = str(v).strip()
+            if not name:
+                continue
+            key = name.lower().replace(" ", "_")
+            if key in _LIBRARY_IDS:
+                await self.bus.publish("hologram.load", {"object": key, "source": "teach"})
+            else:
+                chems.append(name)
+        if chems:
+            # molecule.request renders several real structures side by side.
+            await self.bus.publish("molecule.request", {"names": chems})
 
     # ------------------------------------------------------------------ LLM
 
@@ -205,13 +250,23 @@ class Teaching:
         # Require at least something teachable; otherwise fall back.
         if not (concepts or takeaways or diagram.get("nodes")):
             return None
+        visuals: list[str] = []
+        for v in obj.get("visuals") or []:
+            vv = s(v, 40)
+            if vv:
+                visuals.append(vv)
+            if len(visuals) >= 4:
+                break
+
         return {
             "title": title,
             "intro": intro,
+            "analogy": s(obj.get("analogy"), 200),
             "key_concepts": concepts,
             "takeaways": takeaways,
             "steps": steps,
             "diagram": diagram,
+            "visuals": visuals,
         }
 
     def _parse_diagram(self, raw) -> dict:
