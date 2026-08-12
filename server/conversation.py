@@ -193,7 +193,13 @@ async def on_chat_user(topic: str, data) -> None:
     # engines below — those were answering questions with "Verified, sir." and
     # dropping half of compound questions. The agent can still call show_molecule
     # / run_simulation / etc. itself when a question genuinely needs a tool.
-    if _is_question(text) and not _has_action(text):
+    # An interrogative opener ("what materials do I need to make X", "how does
+    # Y work") is a QUESTION — answer it directly and fast. It only starts with
+    # a question word; real commands start with an imperative ("make me X",
+    # "show me Y"), so those keep their fast paths and never reach here. The
+    # embedded "make/build" must NOT drag the question into the slow simulation
+    # pipeline (that made "what materials do I need" take forever).
+    if _is_question(text):
         await bus.publish("chat.thinking", {"path": intent.path})
         await _plain_answer(text, session, intent)
         return
