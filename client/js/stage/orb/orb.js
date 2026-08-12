@@ -27,11 +27,11 @@ import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
 import { Quality } from "../../core/quality.js";
 import { Spring } from "../../core/spring.js";
-import { scene, onFrame, raycast } from "../stage.js";
+import { scene, camera, onFrame, raycast } from "../stage.js";
 import {
   CORE_VERT, CORE_FRAG, SHELL_VERT, SHELL_FRAG,
   CORONA_VERT, CORONA_FRAG, RING_VERT, RING_FRAG,
-  GROUND_VERT, GROUND_FRAG,
+  GROUND_VERT, GROUND_FRAG, GLOW_VERT, GLOW_FRAG,
 } from "./orb-shaders.js";
 
 /* ---------- state palette ----------
@@ -167,6 +167,32 @@ ground.position.set(HOME.x, 0.015, HOME.z);
 ground.renderOrder = -1;
 scene.add(ground);
 
+/* ---------- glow halo: the orb reads as an ACTUAL LIGHT SOURCE ----------
+   Two camera-facing radial-gradient billboards in WORLD space (the orb group
+   tumbles, so these can't be parented to it). This is what makes it glow even
+   when the bloom post-pass is off (MED/LOW hardware). Wide soft atmosphere +
+   tight bright core-glow; both share the live colour/level uniforms. */
+function glowLayer(size, width, gain, order) {
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: U.uColor, uAccent: U.uAccent, uGlow: U.uGlow,
+      uLevel: U.uLevel, uPulse: U.uPulse, uTime: U.uTime,
+      uWidth: { value: width }, uGain: { value: gain },
+    },
+    vertexShader: GLOW_VERT, fragmentShader: GLOW_FRAG,
+    transparent: true, blending: THREE.AdditiveBlending,
+    depthWrite: false, depthTest: false,
+  });
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+  m.renderOrder = order;
+  m.frustumCulled = false;
+  scene.add(m);
+  return m;
+}
+// atmosphere (wide, soft) behind everything; core-glow (tight, bright) under the body
+const glowAtmos = glowLayer(6.4, 1.7, 0.60, -3);
+const glowCore  = glowLayer(2.6, 2.9, 1.00, -2);
+
 /* ---------- equator: 64 radial FFT bars ---------- */
 const BAR_COUNT = 64;
 const barGeo = new THREE.BoxGeometry(0.013, 0.09, 0.013);
@@ -228,7 +254,7 @@ let colorTarget = new THREE.Color(STATES.idle.color);
 let accentTarget = new THREE.Color(STATES.idle.accent);
 
 let impulse = 0;            // decaying transient from pulse()/word boundaries
-let serverLevel = 0, serverLevelAt = 0;
+let serverLevel = 0, serverLevelAt = 0, serverBands = null;
 let fft = null, fftFresh = 0;
 let envT = 0;
 
@@ -254,6 +280,8 @@ export function pulse(strength = 1) {
 JBus.on("voice.level", (d) => {
   serverLevel = Math.max(0, Math.min(1, d?.level || 0));
   serverLevelAt = performance.now();
+  // Piper now ships a real 3-band split alongside the RMS (server/voice/speaker.py).
+  serverBands = Array.isArray(d?.bands) && d.bands.length === 3 ? d.bands : null;
 });
 JBus.on("voice.fft", (d) => {
   if (d?.bins?.length) { fft = d.bins; fftFresh = performance.now(); }
@@ -354,7 +382,13 @@ onFrame((dt, t) => {
   if (fft && now - fftFresh < 200) {
     b = readBands(fft);
   } else if (now - serverLevelAt < 300) {
-    b = synthBands(serverLevel, t);
+    if (serverBands) {
+      band.all = serverLevel;
+      band.bass = serverBands[0]; band.mid = serverBands[1]; band.tre = serverBands[2];
+      b = band;
+    } else {
+      b = synthBands(serverLevel, t);
+    }
   } else if (state === "speaking") {
     b = synthBands(speechEnvelope(dt), t);
   } else if (state === "listening") {
@@ -403,6 +437,16 @@ onFrame((dt, t) => {
   const gz = posSpring.z.value + Math.cos(t * 0.27) * 0.03;
   group.position.set(gx, gy, gz);
   group.scale.setScalar(sScale.value);
+
+  // ---- glow halos: follow the orb in world space, always face the camera.
+  // Scale breathes with voice level so the light visibly swells when he speaks.
+  const halo = sScale.value * (1.0 + sLevel.value * 0.28 + impulse * 0.35);
+  glowAtmos.position.set(gx, gy, gz);
+  glowAtmos.quaternion.copy(camera.quaternion);
+  glowAtmos.scale.setScalar(halo);
+  glowCore.position.set(gx, gy, gz);
+  glowCore.quaternion.copy(camera.quaternion);
+  glowCore.scale.setScalar(halo);
 
   // drifting rotation on all three axes — an orb that only spins on Y is a ball
   group.rotation.y += dt * (0.16 + sEnergy.value * 0.22);

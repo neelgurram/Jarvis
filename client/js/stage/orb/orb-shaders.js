@@ -418,3 +418,45 @@ void main() {
    corona instead of a hard module error. */
 export const HALO_VERT = CORONA_VERT;
 export const HALO_FRAG = CORONA_FRAG;
+
+/* =====================================================================
+   GLOW HALO — the missing piece. A camera-facing radial-gradient billboard
+   that makes the orb read as an ACTUAL LIGHT SOURCE bleeding into the air,
+   independent of the bloom post-pass (which is off on MED/LOW hardware). Two
+   instances stack: a wide soft atmosphere + a tight bright core-glow. Additive,
+   depthWrite off, hue held moderate so the SUM lands luminous, not white.
+   uWidth = falloff exponent (small = wide, large = tight); uGain = layer bright.
+   ===================================================================== */
+export const GLOW_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+export const GLOW_FRAG = /* glsl */ `
+uniform vec3  uColor;
+uniform vec3  uAccent;
+uniform float uGlow;
+uniform float uLevel;
+uniform float uPulse;
+uniform float uTime;
+uniform float uWidth;
+uniform float uGain;
+varying vec2 vUv;
+void main() {
+  vec2 p = (vUv - 0.5) * 2.0;
+  float d = length(p);
+  if (d >= 1.0) discard;                       // clean circular edge
+  float g   = pow(clamp(1.0 - d, 0.0, 1.0), uWidth);        // radial falloff
+  float hot = pow(clamp(1.0 - d, 0.0, 1.0), uWidth * 2.6);  // hotter centre
+  vec3  col = mix(uColor, uAccent, hot);
+  float breath = 0.88 + 0.12 * sin(uTime * 1.7);
+  float bright = (0.32 + uGlow * 0.55 + uLevel * 0.65 + uPulse * 0.5) * breath * uGain;
+  float a = g * bright;
+  gl_FragColor = vec4(col, a);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
