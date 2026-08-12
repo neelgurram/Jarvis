@@ -19,11 +19,18 @@ log = logging.getLogger("jarvis.holo_editor")
 
 # Words that suggest the user wants to MANIPULATE the live projection.
 # Checked by conversation.py before spending an LLM call on translation.
+# The second half is the UNIVERSAL EDIT vocabulary (resize / recolour / add /
+# delete / duplicate), which works on ANY subject on the pedestal — a design, a
+# molecule, a library model, the sim rig.
 MANIP_RE = re.compile(
     r"\b(move|rotate|turn|spin|hide|remove|take off|show|put .{0,16}\bback\b|"
     r"face|straighten|tilt|flip|lift|raise|lower|drop|separate|bring|push|"
     r"pull|isolate|bigger|smaller|expand|collapse|realistic|solid|"
-    r"holographic|schematic)\b",
+    r"holographic|schematic|"
+    r"larger|smaller|wider|thinner|longer|shorter|shrink|grow|enlarge|"
+    r"scale|resize|double|halve|colou?r|paint|recolou?r|red|blue|green|"
+    r"yellow|orange|purple|white|black|grey|gray|cyan|"
+    r"add|delete|duplicate|copy|clone|another|rename|edit)\b",
     re.I,
 )
 
@@ -31,7 +38,28 @@ _ALLOWED = {
     "move_part", "rotate_part", "hide_part", "show_all_parts",
     "rotate_model", "reset_layout",
     "expand_part", "collapse_part", "expand", "render_mode",
+    # universal edit layer (client/js/ui/edit-mode.js)
+    "set_color", "scale_part", "add_part", "delete_part", "duplicate_part",
+    "select_part", "edit_mode",
 }
+
+# Spoken colour -> hex. Anything outside this table (or a literal #rrggbb) is
+# rejected rather than guessed, so "make it teal-ish" honestly falls through.
+_COLORS = {
+    "red": "#ff4d5a", "crimson": "#ff4d5a", "scarlet": "#ff4d5a",
+    "orange": "#ff9d2e", "amber": "#ffb84d", "gold": "#ffd166",
+    "yellow": "#ffe14d", "green": "#3dffa0", "lime": "#8fff5a",
+    "teal": "#2fd6c0", "cyan": "#4de8ff", "blue": "#3d6fff",
+    "navy": "#1e3f9e", "purple": "#9b53ff", "violet": "#9b53ff",
+    "magenta": "#ff4de8", "pink": "#ff8fc7", "white": "#eafcff",
+    "silver": "#c8d8e4", "grey": "#8fa6b4", "gray": "#8fa6b4",
+    "black": "#101820", "brown": "#a86b3c",
+}
+
+_SHAPES = ("box", "cylinder", "sphere", "cone", "torus")
+
+# The edit layer's element picker (client/js/ui/edit-mode.js keeps the same set).
+_ELEMENTS = ("H", "C", "N", "O", "F", "P", "S", "Cl")
 
 _SYSTEM = """You translate ONE spoken command about a 3D hologram into ONE JSON object.
 Output ONLY the JSON object. No prose, no markdown, no explanation, no code fences.
@@ -65,10 +93,33 @@ Command vocabulary — pick exactly one shape:
   "make it holographic / a hologram / schematic again" — the glowing hologram look.
 {"action":"reset_layout"}
   "put everything back" / "reset it" / "start over" — restores the pristine model.
+{"action":"scale_part","query":"<part>","factor":1.4}
+  "make the nozzle bigger / smaller / twice as wide / half the size".
+  factor > 1 grows, < 1 shrinks. 1.3 = a bit bigger, 2.0 = double,
+  0.7 = a bit smaller, 0.5 = half.
+{"action":"set_color","query":"<part>","color":"red"}
+  "change the reservoir to red" / "paint the frame blue" / "make the barrel gold".
+  color is a PLAIN COLOUR WORD (red, blue, green, yellow, orange, purple,
+  white, black, grey, cyan, teal, gold, amber, silver, pink, brown).
+{"action":"add_part","shape":"cylinder"}
+  "add a cylinder / put a box on it / give it another tube".
+  shape is one of: box, cylinder, sphere, cone, torus.
+  For a MOLECULE use {"action":"add_part","element":"O"} instead — element is a
+  chemical symbol (H, C, N, O, F, P, S, Cl).
+{"action":"delete_part","query":"<part>"}
+  "delete that part" / "get rid of the bracket" / "remove the handle for good".
+{"action":"duplicate_part","query":"<part>"}
+  "duplicate the strut" / "make another one of those / copy the nozzle".
+{"action":"select_part","query":"<part>"}
+  "select the nozzle" / "pick the trigger" — highlights it for editing.
+{"action":"edit_mode","on":true}
+  "let me edit this" / "turn on edit mode". on=false to leave edit mode.
 {"action":"none"}
   The sentence is NOT a hologram edit (a question, chit-chat, a new topic).
 
-"query" is the part name the user said ("helmet", "left arm", "side panel").
+"query" is the part name the user said ("helmet", "left arm", "side panel",
+"nozzle", "reservoir"). Use "it" when the user clearly means the CURRENT
+selection ("delete that part", "make that bigger").
 
 Examples:
 User: move the helmet to the left
@@ -97,6 +148,32 @@ User: make it a hologram again
 {"action":"render_mode","mode":"holo"}
 User: expand it slightly
 {"action":"expand","amount":0.4}
+User: make the nozzle bigger
+{"action":"scale_part","query":"nozzle","factor":1.4}
+User: make the reservoir twice as big
+{"action":"scale_part","query":"reservoir","factor":2.0}
+User: shrink that part a little
+{"action":"scale_part","query":"it","factor":0.8}
+User: change the reservoir to red
+{"action":"set_color","query":"reservoir","color":"red"}
+User: paint the frame blue
+{"action":"set_color","query":"frame","color":"blue"}
+User: add a cylinder
+{"action":"add_part","shape":"cylinder"}
+User: stick a sphere on there
+{"action":"add_part","shape":"sphere"}
+User: add an oxygen
+{"action":"add_part","element":"O"}
+User: delete that part
+{"action":"delete_part","query":"it"}
+User: get rid of the bracket
+{"action":"delete_part","query":"bracket"}
+User: duplicate the strut
+{"action":"duplicate_part","query":"strut"}
+User: select the trigger
+{"action":"select_part","query":"trigger"}
+User: let me edit this
+{"action":"edit_mode","on":true}
 User: what's the tallest mountain on earth
 {"action":"none"}"""
 
@@ -156,7 +233,45 @@ def confirmation(cmd: dict) -> str:
                 else "Holographic render, sir.")
     if action == "reset_layout":
         return "Putting everything back in order, sir."
+    if action == "scale_part":
+        factor = cmd.get("factor", 1.0)
+        if factor >= 1.9:
+            return f"Doubling the {query}, sir."
+        if factor >= 1.0:
+            return f"Enlarging the {query}, sir."
+        if factor <= 0.55:
+            return f"Halving the {query}, sir."
+        return f"Shrinking the {query}, sir."
+    if action == "set_color":
+        return f"Recolouring the {query}, sir."
+    if action == "add_part":
+        if cmd.get("element"):
+            return f"Adding an {cmd['element']} atom, sir."
+        return f"Adding a {cmd.get('shape', 'part')}, sir."
+    if action == "delete_part":
+        return f"Deleting the {query}, sir."
+    if action == "duplicate_part":
+        return f"Duplicating the {query}, sir."
+    if action == "select_part":
+        return f"Selected the {query}, sir."
+    if action == "edit_mode":
+        return "Edit mode on, sir." if cmd.get("on", True) else "Leaving edit mode, sir."
     return "Done, sir."
+
+
+def _color(value) -> str | None:
+    """A spoken colour word or a literal #rrggbb — anything else is refused."""
+    text = str(value or "").strip().lower()
+    if not text:
+        return None
+    if re.fullmatch(r"#[0-9a-f]{6}", text):
+        return text
+    if re.fullmatch(r"#[0-9a-f]{3}", text):
+        return "#" + "".join(c * 2 for c in text[1:])
+    for word, hexv in _COLORS.items():
+        if re.search(rf"\b{word}\b", text):
+            return hexv
+    return None
 
 
 # --------------------------------------------------------------- internals
@@ -205,11 +320,45 @@ def _validate(cmd: dict | None) -> dict | None:
     out: dict = {"action": action}
 
     if action in ("move_part", "rotate_part", "hide_part",
-                  "expand_part", "collapse_part"):
+                  "expand_part", "collapse_part",
+                  "scale_part", "set_color", "delete_part",
+                  "duplicate_part", "select_part"):
         query = str(cmd.get("query", "")).strip()[:48]
         if not query:
             return None
         out["query"] = query
+
+    if action == "scale_part":
+        factor = _num(cmd.get("factor"), 1.35)
+        if factor <= 0:
+            return None
+        out["factor"] = max(0.05, min(20.0, factor))
+        if abs(out["factor"] - 1.0) < 0.02:
+            return None  # a no-op scale is not a command — fall through to chat
+
+    if action == "set_color":
+        color = _color(cmd.get("color"))
+        if not color:
+            return None  # unknown colour word: say so rather than guess
+        out["color"] = color
+
+    if action == "add_part":
+        element = str(cmd.get("element", "")).strip()
+        element = element[:1].upper() + element[1:].lower()
+        if element in _ELEMENTS:
+            out["element"] = element
+        else:
+            shape = str(cmd.get("shape", "")).strip().lower()
+            aliases = {"cube": "box", "block": "box", "ball": "sphere",
+                       "tube": "cylinder", "pipe": "cylinder", "ring": "torus",
+                       "donut": "torus", "doughnut": "torus"}
+            shape = aliases.get(shape, shape)
+            if shape not in _SHAPES:
+                return None
+            out["shape"] = shape
+
+    if action == "edit_mode":
+        out["on"] = bool(cmd.get("on", True))
 
     if action == "expand_part":
         out["amount"] = max(0.1, min(1.5, _num(cmd.get("amount"), 0.6)))

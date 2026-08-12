@@ -156,10 +156,42 @@ class PiperSpeaker:
                     if now - last_level >= LEVEL_INTERVAL:
                         rms = float(np.sqrt(np.mean(chunk.astype(np.float64) ** 2)))
                         self._bus.publish_threadsafe(
-                            "voice.level", {"level": min(1.0, rms / RMS_FULL_SCALE)}
+                            "voice.level",
+                            {
+                                "level": min(1.0, rms / RMS_FULL_SCALE),
+                                "bands": self._bands(chunk),
+                            },
                         )
                         last_level = now
         return False
+
+    def _bands(self, chunk) -> list:
+        """Bass / mid / treble energy 0..1 for the orb.
+
+        The client only ever had a single RMS scalar, so every band of the orb
+        moved together — one blob pulsing. A 1024-point rFFT per 50 ms chunk is
+        free at this rate and gives his actual voice spectrum: fundamentals
+        swell the core, formants drive the filaments, sibilance sparkles.
+        """
+        try:
+            n = len(chunk)
+            if n < 64:
+                return [0.0, 0.0, 0.0]
+            spec = np.abs(np.fft.rfft(chunk.astype(np.float32) * np.hanning(n)))
+            hz = self._samplerate / n  # width of one bin
+            def energy(lo: float, hi: float) -> float:
+                a, b = int(lo / hz), min(int(hi / hz), len(spec) - 1)
+                if b <= a:
+                    return 0.0
+                return float(spec[a:b].mean())
+            scale = RMS_FULL_SCALE * 0.20
+            return [
+                min(1.0, energy(60, 320) / scale),
+                min(1.0, energy(320, 2200) / (scale * 0.6)),
+                min(1.0, energy(2200, 8000) / (scale * 0.25)),
+            ]
+        except Exception:
+            return [0.0, 0.0, 0.0]
 
     def _synthesize(self, sentence: str):
         """Yield int16 numpy arrays; supports piper 1.3 and 1.2 APIs."""

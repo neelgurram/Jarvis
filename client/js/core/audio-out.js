@@ -10,6 +10,12 @@ let voiceMode = { stt: "browser", tts: "browser", wake: false };
 let modeKnown = false; // until the server declares, assume Piper might be live
 JBus.on("voice.mode", (d) => { voiceMode = { ...voiceMode, ...d }; modeKnown = true; });
 
+// A device that isn't the host itself can't hear the PC speakers. On those
+// (iPad/phone over LAN or Tailscale) JARVIS must speak FROM this device: we pull
+// the real Piper voice from /api/tts, play it here, and tell the host to go
+// quiet so sound never comes out of the PC headphones.
+const REMOTE = !/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i.test(location.hostname);
+
 const PREFERRED = ["Google UK English Male", "Ryan", "George", "Daniel", "UK English Male"];
 let cachedVoice = null;
 
@@ -101,8 +107,106 @@ export function stop() {
   if (wasPending) JBus.emitLocal("voice.speaking_end", { source: "browser", interrupted: true });
 }
 
+/* ---------- remote playback (iPad/phone) --------------------------------
+   Fetch the host's Piper WAV and play it HERE through WebAudio, with an
+   AnalyserNode so the orb reacts to the real amplitude. Falls back to the
+   device's own browser voice if Piper isn't available on the host. */
+let audioCtx = null;
+function getCtx() {
+  if (!audioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = AC ? new AC() : null;
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+// iOS blocks audio until a user gesture — unlock the context on first touch.
+if (REMOTE) {
+  const unlock = () => getCtx();
+  ["pointerdown", "touchend", "keydown"].forEach((ev) =>
+    window.addEventListener(ev, unlock, { passive: true }));
+}
+
+let curSource = null; // AudioBufferSourceNode currently playing
+let rafId = 0;
+let remotePending = false;
+
+function finishRemote() {
+  if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+  JBus.emitLocal("voice.level", { level: 0, source: "remote" });
+  if (remotePending) { remotePending = false; speakingEnd(); }
+}
+function stopRemote() {
+  if (curSource) {
+    try { curSource.onended = null; curSource.stop(); } catch {}
+    curSource = null;
+  }
+  finishRemote();
+}
+
+async function speakRemote(rawText) {
+  const text = (rawText || "").trim().slice(0, 1000);
+  if (!text) return;
+  const ctx = getCtx();
+  if (!ctx) { speak(rawText); return; } // no WebAudio — use browser voice
+  let buf;
+  try {
+    const pin = sessionStorage.getItem("jarvis.pin") || "";
+    const res = await fetch(`/api/tts?text=${encodeURIComponent(text)}`, {
+      headers: pin ? { "x-jarvis-pin": pin } : {},
+    });
+    if (!res.ok) throw new Error("tts " + res.status);
+    buf = await ctx.decodeAudioData(await res.arrayBuffer());
+  } catch (e) {
+    // Piper not set up on the host, or offline — speak with the device voice.
+    speak(rawText);
+    return;
+  }
+  stopRemote(); // never talk over the previous reply
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 256;
+  src.connect(analyser);
+  analyser.connect(ctx.destination);
+  curSource = src;
+  remotePending = true;
+  speakingStart();
+  const data = new Uint8Array(analyser.frequencyBinCount);
+  const tick = () => {
+    if (!curSource) return;
+    analyser.getByteFrequencyData(data);
+    let sum = 0;
+    for (let i = 0; i < data.length; i++) sum += data[i];
+    JBus.emitLocal("voice.level", {
+      level: Math.min(1, sum / data.length / 110), source: "remote",
+    });
+    rafId = requestAnimationFrame(tick);
+  };
+  src.onended = () => { if (curSource === src) { curSource = null; finishRemote(); } };
+  src.start();
+  rafId = requestAnimationFrame(tick);
+}
+
+function stopAll() { stop(); stopRemote(); }
+
+// Audio follows the device you're actually using. A remote device mutes the
+// host speaker (so sound plays on the iPad, not the PC); the host's own client
+// un-mutes when its window is focused again. Whichever you last looked at wins.
+if (REMOTE) {
+  const muteHost = () => JBus.send("voice.command", { action: "mute_speaker" });
+  JBus.on("voice.mode", muteHost);
+  JBus.on("_link", (d) => { if (d?.up) setTimeout(muteHost, 500); });
+} else {
+  const unmuteHost = () => JBus.send("voice.command", { action: "unmute_speaker" });
+  JBus.on("_link", (d) => { if (d?.up) setTimeout(unmuteHost, 500); });
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) unmuteHost(); });
+}
+
 function maybeSpeak(d) {
   if (!d?.speak) return;
+  // Remote device: play the host's Piper voice HERE (the PC is muted for us).
+  if (REMOTE) { stopAll(); speakRemote(d.text); return; }
   const go = () => {
     if (voiceMode.tts === "local") return; // Piper owns the voice — stay silent
     stop(); // never talk over a previous reply
@@ -116,6 +220,6 @@ function maybeSpeak(d) {
 JBus.on("chat.reply", maybeSpeak);
 JBus.on("chat.ack", maybeSpeak);
 // Interruption rule: any new user input silences him immediately.
-JBus.on("user.sent", stop);
+JBus.on("user.sent", stopAll);
 
-window.JarvisVoice = { speak, stop };
+window.JarvisVoice = { speak, stop: stopAll };

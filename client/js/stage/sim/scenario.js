@@ -1644,6 +1644,19 @@ function updateReadouts(full) {
   }
 }
 
+/* ---------- UNIVERSAL EDIT LAYER hooks (client/js/ui/edit-mode.js) ---------
+   HONEST LIMIT: the test rig is driven by the integrator every frame. You can
+   move / colour / hide / scale its furniture, but while a run is PLAYING the
+   solver reclaims the figure and the strand. The edit layer says so out loud
+   instead of pretending the edit stuck. */
+const EDIT_RIG = [
+  [() => figure, "Test figure"],
+  [() => anchorGroup, "Anchor"],
+  [() => strandTube.mesh, "Strand"],
+  [() => scaleGroup, "Force scale"],
+  [() => floorGroup, "Floor"],
+];
+
 /* --------------------------------------------------------------- debug hook */
 window.Scenario = {
   show, clear, replay,
@@ -1653,4 +1666,35 @@ window.Scenario = {
   get playing() { return playing; },
   get theta() { return theta; },
   get appear() { return appear.value; },
+
+  __edit: {
+    kind: "sim",
+    live: true, // the solver rewrites poses while a run is playing
+    get visible() { return root.visible; },
+    get name() { return "Physics rig"; },
+    get group() { return root; },
+    get spin() { return false; },
+    setSpin() {},
+    meshes() {
+      const out = [];
+      for (const [get, label] of EDIT_RIG) {
+        let o = null;
+        try { o = get(); } catch { o = null; }
+        if (!o) continue;
+        o.userData.editLabel = label;
+        out.push(o);
+      }
+      return out;
+    },
+    labelOf: (o) => o?.userData?.editLabel || o?.name || "Object",
+    setLabel(o, text) { if (o) o.userData.editLabel = String(text || "Object"); },
+    select() {},
+    boost() {},
+    commitTransform() {},
+    settle() {},
+    refreshUi() {},
+    deviceSpan: () => 1.6,
+    spec: () => ({ rig: "scenario", phase }),
+    slug: () => "scenario_rig",
+  },
 };

@@ -82,7 +82,7 @@ def try_instant(text: str) -> str | None:
     if _hits(low, _DATE_WORDS):
         return f"Today is {datetime.now().strftime('%A, %B %d, %Y')}, sir."
     if _hits(low, _TIME_WORDS):
-        return f"The time is {datetime.now().strftime('%H:%M')}, sir."
+        return f"It's {datetime.now().strftime('%I:%M %p').lstrip('0')}, sir."
     if _hits(low, _THANKS_WORDS):
         return f"Of course, {_NAME}. A pleasure."
     if _starts(low, _FAREWELL_WORDS):
@@ -128,7 +128,7 @@ def reply(messages: list[dict]) -> str:
     if _hits(low, _DATE_WORDS):
         return f"Today is {datetime.now().strftime('%A, %B %d, %Y')}, sir."
     if _hits(low, _TIME_WORDS):
-        return f"The time is {datetime.now().strftime('%H:%M')}, sir."
+        return f"It's {datetime.now().strftime('%I:%M %p').lstrip('0')}, sir."
     if _hits(low, _THANKS_WORDS):
         return f"Of course, {_NAME}. A pleasure."
     if _starts(low, _FAREWELL_WORDS) or _hits(low, _FAREWELL_WORDS):

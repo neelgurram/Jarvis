@@ -32,27 +32,27 @@ import { setSentinel } from "../orb/orb.js";
    projection reads as light, while the element hue stays legible. Radii scale
    the ball sizes; unknown elements fall back to carbon-like defaults. */
 const ELEMENTS = {
-  H:  { color: 0xe6f6ff, radius: 0.31 },
-  C:  { color: 0x4de8ff, radius: 0.76 },
-  N:  { color: 0x6fa6ff, radius: 0.71 },
-  O:  { color: 0xff6b76, radius: 0.66 },
-  F:  { color: 0x58ffb1, radius: 0.57 },
-  P:  { color: 0xffb84d, radius: 1.07 },
-  S:  { color: 0xffe07a, radius: 1.05 },
-  Cl: { color: 0x8ef07a, radius: 1.02 },
-  Br: { color: 0xd08a5c, radius: 1.20 },
-  I:  { color: 0xa87cff, radius: 1.39 },
-  B:  { color: 0xffc2b8, radius: 0.84 },
-  Si: { color: 0xcfc0a0, radius: 1.11 },
-  Na: { color: 0x9d7cff, radius: 1.66 },
-  K:  { color: 0x8a6bd8, radius: 2.03 },
-  Ca: { color: 0x9fe08a, radius: 1.76 },
-  Mg: { color: 0xbde890, radius: 1.41 },
-  Fe: { color: 0xe08a5c, radius: 1.32 },
-  Zn: { color: 0x9aa6cc, radius: 1.22 },
-  Cu: { color: 0xd8994f, radius: 1.32 },
+  H:  { color: 0xdff1ff, radius: 0.31 },
+  C:  { color: 0x3ee0ff, radius: 0.76 },
+  N:  { color: 0x3d6fff, radius: 0.71 },
+  O:  { color: 0xff3846, radius: 0.66 },
+  F:  { color: 0x3dffa0, radius: 0.57 },
+  P:  { color: 0xff9d2e, radius: 1.07 },
+  S:  { color: 0xffe14d, radius: 1.05 },
+  Cl: { color: 0x66ec4d, radius: 1.02 },
+  Br: { color: 0xc26a34, radius: 1.20 },
+  I:  { color: 0x9b53ff, radius: 1.39 },
+  B:  { color: 0xffa896, radius: 0.84 },
+  Si: { color: 0xd8c48f, radius: 1.11 },
+  Na: { color: 0x8f5cff, radius: 1.66 },
+  K:  { color: 0x7a4fe0, radius: 2.03 },
+  Ca: { color: 0x7ee055, radius: 1.76 },
+  Mg: { color: 0x9fe84d, radius: 1.41 },
+  Fe: { color: 0xe0703a, radius: 1.32 },
+  Zn: { color: 0x8f9dd6, radius: 1.22 },
+  Cu: { color: 0xe08a2e, radius: 1.32 },
 };
-const DEFAULT_EL = { color: 0x8fd8e8, radius: 0.75 };
+const DEFAULT_EL = { color: 0x7fd4e8, radius: 0.75 };
 
 function elInfo(sym) {
   if (typeof sym !== "string" || !sym) return DEFAULT_EL;
@@ -73,7 +73,11 @@ function elSymbol(sym) {
    Element color BLENDED with cyan so a red oxygen stays reddish but glows
    like a projection. Fresnel + faint scanline; correct with bloom off. */
 const CYAN = new THREE.Color(0x4de8ff);
-function holoColor(hex, mix = 0.42) {
+// Only a WHISPER of cyan. The old 0.42 blend dragged every element halfway to
+// the same hue, and then ACES desaturated what was left — oxygen came out pink,
+// nitrogen came out grey. The projection feel comes from the fresnel rim and
+// the scan, not from bleaching the element out of the element.
+function holoColor(hex, mix = 0.16) {
   return new THREE.Color(hex).lerp(CYAN, mix);
 }
 
@@ -129,19 +133,30 @@ void main() {
   float sheen = pow(max(dot(N, normalize(F + V)), 0.0), 14.0);
 
   // barely-there interior scan keeps it a projection, not a plastic toy
-  float scan = (0.5 + 0.5 * sin(vWorldPos.y * 22.0 - uTime * 1.4)) * 0.05;
+  float scan = (0.5 + 0.5 * sin(vWorldPos.y * 22.0 - uTime * 1.4)) * 0.04;
 
-  // ambient floor keeps the shadow side glowing — this is a projection, not clay
-  vec3 body  = uColor * (0.34 + diff * 0.78 + fill * 0.26 + scan);
-  vec3 rim   = mix(uColor, RIM_TINT, 0.70) * fres * 0.95;
-  vec3 gloss = SPEC_TINT * spec * 1.45 + RIM_TINT * sheen * 0.20;
+  // SATURATION DISCIPLINE (this is the bit that was washing out):
+  //  * shade the INTENSITY, never push the body far past 1.0 — ACES pulls chroma
+  //    out of everything on its shoulder, so a "brighter" red just goes white.
+  //  * tint the specular TOWARD the element instead of using pure white. On a
+  //    ball this small the highlight covers a third of the pixels; a white one
+  //    bleaches the atom on its own.
+  vec3 body  = uColor * (0.30 + diff * 0.52 + fill * 0.20 + scan);
+  vec3 rim   = mix(uColor, RIM_TINT, 0.55) * fres * 0.55;
+  vec3 gloss = mix(uColor, SPEC_TINT, 0.55) * spec * 0.55
+             + mix(uColor, RIM_TINT, 0.60) * sheen * 0.14;
 
   vec3 col = (body + rim + gloss) * depthFalloff(vDepth);
-  col += RIM_TINT * uFlash * 0.85;
-  // selection reads as a brighter RIM, never a blown-out white ball
-  col += mix(uColor, RIM_TINT, 0.55) * uBoost * (0.22 + fres * 0.95);
+  col += RIM_TINT * uFlash * 0.70;
+  // selection reads as a bright RIM only — the ball body is never blown out
+  col += mix(uColor, RIM_TINT, 0.45) * uBoost * fres * 1.20;
 
-  float a = clamp(0.82 + fres * 0.16 + spec * 0.5 + uFlash * 0.3, 0.0, 1.0);
+  // Pre-compensate the ACES desaturation so the DISPLAYED colour is the element
+  // colour: oxygen red, nitrogen blue, carbon cyan.
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = max(mix(vec3(luma), col, 1.42), vec3(0.0));
+
+  float a = clamp(0.86 + fres * 0.12 + spec * 0.22 + uFlash * 0.25, 0.0, 1.0);
   gl_FragColor = vec4(col, a);
   // Required since stage.js enabled ACES + sRGB output: without these a custom
   // shader writes raw linear values straight to the canvas on MED/LOW tiers.
@@ -167,12 +182,32 @@ function atomMaterial(hex) {
   });
 }
 
-/* Bonds: a cylinder shaded as a capsule — bright core spine down the middle
-   (where the surface faces the camera), soft falloff to the silhouette, plus a
-   thin specular streak. Ends are always buried inside the atom spheres, so the
-   open cylinder reads as a rounded rod. */
+/* Bonds: a cylinder shaded as a CAPSULE — bright spine where the surface faces
+   the camera, a soft shoulder into the silhouette, and a thin specular streak.
+   vT runs 0 at atom A to 1 at atom B, which is what lets each half take its own
+   element colour the way a real ball-and-stick model does. The ends are always
+   buried inside the two spheres (adaptive radius in layoutBonds guarantees it),
+   so an open cylinder reads as a rounded rod without paying for cap geometry. */
+const BOND_VERT = /* glsl */ `
+varying vec3 vNormal;
+varying vec3 vViewDir;
+varying vec3 vWorldPos;
+varying float vDepth;
+varying float vT;
+void main() {
+  vNormal = normalize(normalMatrix * normal);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vViewDir = normalize(-mv.xyz);
+  vWorldPos = (modelMatrix * vec4(position, 1.0)).xyz;
+  vDepth = -mv.z;
+  vT = position.y + 0.5;   // unit cylinder spans y = -0.5 .. +0.5
+  gl_Position = projectionMatrix * mv;
+}
+`;
+
 const BOND_FRAG = /* glsl */ `
-uniform vec3 uColor;
+uniform vec3 uColorA;
+uniform vec3 uColorB;
 uniform float uTime;
 uniform float uFlash;
 uniform float uBoost;
@@ -180,6 +215,7 @@ varying vec3 vNormal;
 varying vec3 vViewDir;
 varying vec3 vWorldPos;
 varying float vDepth;
+varying float vT;
 ${LIGHT_RIG}
 void main() {
   vec3 N = normalize(vNormal);
@@ -187,38 +223,64 @@ void main() {
   vec3 L = normalize(KEY_DIR);
 
   float facing = max(dot(N, V), 0.0);
-  float core   = pow(facing, 1.5);            // bright spine
-  float edge   = pow(1.0 - facing, 2.6);      // dark silhouette shoulder
+  float core   = pow(facing, 1.4);            // bright spine
+  float edge   = pow(1.0 - facing, 2.4);      // shoulder into the silhouette
   float diff   = max(dot(N, L), 0.0);
-  float streak = pow(max(dot(N, normalize(L + V)), 0.0), 34.0);
+  float streak = pow(max(dot(N, normalize(L + V)), 0.0), 30.0);
 
-  vec3 body = uColor * (0.30 + core * 0.62 + diff * 0.28);
-  vec3 col  = body + SPEC_TINT * streak * 0.60 + RIM_TINT * edge * 0.12;
+  // half-and-half, with a short crossfade so the seam is a gradient not a line
+  vec3 base = mix(uColorA, uColorB, smoothstep(0.40, 0.60, vT));
+
+  vec3 body = base * (0.32 + core * 0.55 + diff * 0.22);
+  vec3 col  = body + mix(base, SPEC_TINT, 0.60) * streak * 0.42
+                   + mix(base, RIM_TINT, 0.60) * edge * 0.16;
   col *= depthFalloff(vDepth);
-  col += RIM_TINT * uFlash * 0.9;
-  col += RIM_TINT * uBoost * 0.25;
+  col += RIM_TINT * uFlash * 0.80;
+  col += mix(base, RIM_TINT, 0.50) * uBoost * (0.08 + edge * 0.55);
 
-  float a = clamp(0.62 + core * 0.30 + uFlash * 0.4, 0.0, 1.0);
+  float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
+  col = max(mix(vec3(luma), col, 1.30), vec3(0.0));
+
+  float a = clamp(0.70 + core * 0.26 + uFlash * 0.30, 0.0, 1.0);
   gl_FragColor = vec4(col, a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
-function bondMaterial(hex = 0x9ceaff) {
+function bondMaterial(hexA = 0x9ceaff, hexB = hexA) {
   return new THREE.ShaderMaterial({
     uniforms: {
-      uColor: { value: holoColor(hex, 0.5) },
+      uColorA: { value: holoColor(hexA, 0.30) },
+      uColorB: { value: holoColor(hexB, 0.30) },
       uTime: holoTime,
       uFlash: { value: 0 },
       uBoost: { value: 0 },
     },
-    vertexShader: ATOM_VERT,
+    vertexShader: BOND_VERT,
     fragmentShader: BOND_FRAG,
     transparent: true,
     blending: THREE.NormalBlending,
     depthWrite: true,
     side: THREE.FrontSide,
   });
+}
+
+/** Keep a bond's two half-colours in sync with its endpoint elements. Cheap
+ *  enough to call every layout: it early-outs unless an element changed (the
+ *  edit layer can retype an atom under a live bond). */
+const _bondCol = new THREE.Color();
+function syncBondColor(b) {
+  const a = atoms[b.i], c = atoms[b.j];
+  if (!a || !c) return;
+  if (b._ca === a.el.color && b._cb === c.el.color) return;
+  b._ca = a.el.color;
+  b._cb = c.el.color;
+  for (const cyl of b.cyls) {
+    const u = cyl.material?.uniforms;
+    if (!u?.uColorA) continue;
+    u.uColorA.value.copy(_bondCol.setHex(a.el.color).lerp(CYAN, 0.30));
+    u.uColorB.value.copy(_bondCol.setHex(c.el.color).lerp(CYAN, 0.30));
+  }
 }
 
 /* ---------- stage plumbing (own pedestal, mirrors viewer.js) ---------- */
@@ -332,7 +394,9 @@ const _q2 = new THREE.Quaternion();
 
 /* ---------- geometry helpers (shared, cheap) ---------- */
 const SPHERE_GEO = new THREE.SphereGeometry(1, 32, 22);       // unit; scaled per atom
-const BOND_GEO = new THREE.CylinderGeometry(1, 1, 1, 20, 1, true); // unit; scaled per bond
+// 28 radial segments: at the gauge these rods render at, 20 showed a faceted
+// silhouette against the spheres. The extra 8 tris per bond cost nothing.
+const BOND_GEO = new THREE.CylinderGeometry(1, 1, 1, 28, 1, true); // unit; scaled per bond
 
 /* ---------- selection marker ----------
    A clean camera-facing highlight ring around the picked atom. Far better read
@@ -361,6 +425,7 @@ selHalo.renderOrder = 5;
 selHalo.visible = false;
 molGroup.add(selHalo);
 
+const _selCol = new THREE.Color();
 function updateSelRing(t) {
   const on = !!selected;
   selRing.visible = selHalo.visible = on;
@@ -373,8 +438,17 @@ function updateSelRing(t) {
     ring.quaternion.copy(_q2).multiply(camera.quaternion);
     ring.scale.setScalar(r * pulse);
   }
+  // Ring takes the ELEMENT's hue, lifted toward white — selecting an oxygen now
+  // reads as a hot red halo, not a generic cyan sticker.
+  const rec = atoms.find((a) => a.sphere === selected);
+  if (rec) {
+    _selCol.setHex(rec.el.color).lerp(WHITE, 0.42);
+    selRing.material.color.copy(_selCol);
+    selHalo.material.color.setHex(rec.el.color);
+  }
   selRing.material.opacity = 0.75 + Math.sin(t * 2.4) * 0.15;
 }
+const WHITE = new THREE.Color(0xffffff);
 
 function disposeMol() {
   for (const a of atoms) {
@@ -454,20 +528,33 @@ function buildMolecule(payload) {
 
   // bonds as cylinders (double/triple = parallel offset cylinders)
   const rawBonds = Array.isArray(payload.bonds) ? payload.bonds : inferBonds(scaledPos, list);
+  const adjacency = new Map();   // atom index -> neighbour indices
+  const pending = [];
   for (const b of rawBonds) {
     if (!b || typeof b !== "object") continue;
     const i = b.a | 0, j = b.b | 0;
     if (i === j || !atoms[i] || !atoms[j]) continue;
     const order = THREE.MathUtils.clamp(Number.isFinite(b.order) ? b.order : 1, 1, 3);
+    if (!adjacency.has(i)) adjacency.set(i, []);
+    if (!adjacency.has(j)) adjacency.set(j, []);
+    adjacency.get(i).push(j);
+    adjacency.get(j).push(i);
+    pending.push({ i, j, order });
+  }
+  for (const { i, j, order } of pending) {
     const cyls = [];
     for (let k = 0; k < order; k++) {
-      const mat = bondMaterial();
-      const cyl = new THREE.Mesh(BOND_GEO, mat);
+      const cyl = new THREE.Mesh(BOND_GEO, bondMaterial(atoms[i].el.color, atoms[j].el.color));
       cyl.userData.noPick = true;
       molGroup.add(cyl);
       cyls.push(cyl);
     }
-    bonds.push({ cyls, i, j, order, flash: new Spring(0, 40, 12) });
+    // reference neighbour = the atom that defines this bond's molecular plane,
+    // so double/triple rails fan out the way a chemist would draw them
+    const ref = (adjacency.get(i) || []).find((n) => n !== j)
+      ?? (adjacency.get(j) || []).find((n) => n !== i)
+      ?? null;
+    bonds.push({ cyls, i, j, order, ref, flash: new Spring(0, 40, 12) });
   }
 
   // long axis (for "stress") via crude PCA of the two farthest atoms
@@ -517,24 +604,44 @@ function computeLongAxis(pos) {
 }
 
 /** Position every bond cylinder to span its two atoms' CURRENT positions
-   (called each frame while animating, once otherwise). Double/triple bonds
-   fan out perpendicular to both the bond and the view-ish up. */
+   (called each frame while animating, once otherwise).
+
+   Two things here are chemistry, not decoration:
+   * RADIUS is derived from the smaller of the two atoms, so a rod never grows
+     fatter than the ball it plugs into — that was what made H-X bonds show a
+     flat cut-off disc instead of a capsule end.
+   * MULTI-BOND RAILS lie in the MOLECULAR PLANE (defined by a neighbouring
+     atom), not perpendicular to world Z. That is why benzene and C=O now read
+     as flat parallel rails from the front instead of edge-on slivers. */
 function layoutBonds() {
   for (const b of bonds) {
     const a = atoms[b.i], c = atoms[b.j];
     if (!a || !c) continue;
+    syncBondColor(b);
     _v.copy(c.sphere.position).sub(a.sphere.position); // bond vector
     const len = _v.length();
     if (len < 1e-5) { for (const cyl of b.cyls) cyl.visible = false; continue; }
     _v2.copy(_v).multiplyScalar(1 / len);
     _q.setFromUnitVectors(_up, _v2);
-    // perpendicular offset direction for multi-bonds
-    const off = _tmpOff.set(0, 0, 1).cross(_v2);
-    if (off.lengthSq() < 1e-6) off.set(1, 0, 0);
+
+    const off = _tmpOff;
+    const ref = b.ref != null ? atoms[b.ref] : null;
+    if (b.order > 1 && ref) {
+      // component of (ref - a) perpendicular to the bond = in-plane direction
+      _tmpRef.copy(ref.sphere.position).sub(a.sphere.position);
+      off.copy(_tmpRef).addScaledVector(_v2, -_tmpRef.dot(_v2));
+      if (off.lengthSq() < 1e-8) off.set(0, 0, 1).cross(_v2);
+    } else {
+      off.set(0, 0, 1).cross(_v2);
+    }
+    if (off.lengthSq() < 1e-8) off.set(1, 0, 0);
     off.normalize();
-    // clean, even offsets: a double bond is two rails, a triple is three
-    const rad = b.order === 1 ? 0.052 : b.order === 2 ? 0.036 : 0.030;
-    const gap = b.order === 2 ? rad * 2.5 : rad * 2.6;
+
+    // adaptive gauge: stays inside the smaller ball at both ends
+    const rMin = Math.min(a.radius || 0.12, c.radius || 0.12);
+    const gauge = Math.min(0.055, rMin * 0.62);
+    const rad = b.order === 1 ? gauge : b.order === 2 ? gauge * 0.70 : gauge * 0.52;
+    const gap = b.order === 2 ? rad * 2.6 : rad * 2.4;
     b.cyls.forEach((cyl, k) => {
       cyl.visible = true;
       const shift = b.order === 1 ? 0 : (k - (b.order - 1) * 0.5) * gap;
@@ -545,6 +652,7 @@ function layoutBonds() {
     });
   }
 }
+const _tmpRef = new THREE.Vector3();
 const _tmpOff = new THREE.Vector3();
 
 /* ---------- entry point: the bus command ---------- */
@@ -1030,7 +1138,8 @@ function buildLegend() {
   for (const a of atoms) {
     const e = seen.get(a.sym);
     if (e) { e.n++; continue; }
-    seen.set(a.sym, { col: "#" + holoColor(a.el.color, 0.15).getHexString(), n: 1 });
+    // getHexString() defaults to sRGB, matching what the shader displays
+    seen.set(a.sym, { col: "#" + holoColor(a.el.color).getHexString(), n: 1 });
   }
   const rows = [...seen.entries()].sort((x, y) => y[1].n - x[1].n).slice(0, 12);
   for (const [sym, e] of rows) {
@@ -1093,5 +1202,165 @@ onFrame((dt, t) => {
   }
 });
 
+/* ---------- UNIVERSAL EDIT LAYER hooks (client/js/ui/edit-mode.js) ---------
+   A molecule is not a pile of primitives — adding an atom means re-bonding by
+   real interatomic distance, and deleting one means re-indexing every bond.
+   Those verbs live here; the gizmo/inspector/history live in edit-mode.js.  */
+
+/** Bond by REAL distance: back-convert world separation to angstroms and
+ *  accept pairs closer than 1.25 x the sum of covalent radii. */
+function bondsByDistance() {
+  const out = [];
+  const k = fitScale > 1e-6 ? fitScale : 1;
+  for (let i = 0; i < atoms.length; i++) {
+    for (let j = i + 1; j < atoms.length; j++) {
+      const dAng = atoms[i].sphere.position.distanceTo(atoms[j].sphere.position) / k;
+      const rr = (atoms[i].el.radius + atoms[j].el.radius) * 1.25;
+      if (dAng > 0.15 && dAng < rr) out.push({ a: i, b: j, order: 1 });
+    }
+  }
+  return out;
+}
+
+function disposeBonds() {
+  for (const b of bonds) {
+    for (const c of b.cyls) { molGroup.remove(c); c.material?.dispose?.(); }
+  }
+  bonds = [];
+}
+
+/** Drop every bond and re-derive them from the CURRENT atom positions. */
+function rebuildBonds() {
+  disposeBonds();
+  for (const rb of bondsByDistance()) {
+    const cyl = new THREE.Mesh(BOND_GEO, bondMaterial());
+    cyl.userData.noPick = true;
+    molGroup.add(cyl);
+    bonds.push({ cyls: [cyl], i: rb.a, j: rb.b, order: 1, flash: new Spring(0, 40, 12) });
+  }
+  layoutBonds();
+  return bonds.length;
+}
+
+function reindexAtoms() {
+  atoms.forEach((a, i) => {
+    a.index = i;
+    if (a.sphere.userData.atom) a.sphere.userData.atom.index = i;
+  });
+}
+
+function editAddAtom(sym, worldPos) {
+  const el = elInfo(sym);
+  const rWorld = THREE.MathUtils.clamp(el.radius * fitScale * 0.42, 0.05, 0.6);
+  const sphere = new THREE.Mesh(SPHERE_GEO, atomMaterial(el.color));
+  sphere.scale.setScalar(rWorld);
+  sphere.position.copy(worldPos || new THREE.Vector3());
+  sphere.userData.atom = { sym: elSymbol(sym), index: atoms.length, radius: rWorld };
+  molGroup.add(sphere);
+  atoms.push({
+    el, sym: elSymbol(sym), sphere, index: atoms.length, radius: rWorld,
+    home: sphere.position.clone(), base: sphere.position.clone(),
+  });
+  return sphere;
+}
+
+function editDetachAtom(sphere) {
+  const i = atoms.findIndex((a) => a.sphere === sphere);
+  if (i < 0) return null;
+  const rec = atoms[i];
+  atoms.splice(i, 1);
+  molGroup.remove(sphere);
+  if (selected === sphere) { selected = null; selRing.visible = selHalo.visible = false; }
+  if (hovered === sphere) hovered = null;
+  reindexAtoms();
+  return { rec, index: i };
+}
+
+function editAttachAtom(token) {
+  if (!token || !token.rec) return null;
+  if (atoms.includes(token.rec)) return token.rec.sphere;
+  atoms.splice(Math.min(token.index, atoms.length), 0, token.rec);
+  molGroup.add(token.rec.sphere);
+  reindexAtoms();
+  return token.rec.sphere;
+}
+
+/** Change an atom's element in place: colour, radius, symbol. Returns the
+ *  PREVIOUS symbol so the edit layer can undo it. */
+function editSetElement(sphere, sym) {
+  const rec = atoms.find((a) => a.sphere === sphere);
+  if (!rec) return null;
+  const prev = rec.sym;
+  const el = elInfo(sym);
+  const rWorld = THREE.MathUtils.clamp(el.radius * fitScale * 0.42, 0.05, 0.6);
+  rec.el = el;
+  rec.sym = elSymbol(sym);
+  rec.radius = rWorld;
+  sphere.scale.setScalar(rWorld);
+  sphere.userData.atom.sym = rec.sym;
+  sphere.userData.atom.radius = rWorld;
+  const u = sphere.material?.uniforms;
+  if (u?.uColor) u.uColor.value.copy(holoColor(el.color));
+  return prev;
+}
+
+/** The live molecule as a molsim payload (angstroms), for save/export. */
+function editSpec() {
+  const k = fitScale > 1e-6 ? fitScale : 1;
+  return {
+    label: lastLabel,
+    atoms: atoms.map((a) => {
+      const p = a.sphere.position;
+      return {
+        el: a.sym,
+        x: p.x / k + fitCenter.x,
+        y: p.y / k + fitCenter.y,
+        z: p.z / k + fitCenter.z,
+      };
+    }),
+    bonds: bonds.map((b) => ({ a: b.i, b: b.j, order: b.order })),
+  };
+}
+
 // expose a tiny debug hook (mirrors window.JBus convention) for verification
-window.MolSim = { show, close, replay, get atoms() { return atoms.length; }, get bonds() { return bonds.length; } };
+window.MolSim = {
+  show, close, replay,
+  get atoms() { return atoms.length; },
+  get bonds() { return bonds.length; },
+
+  __edit: {
+    kind: "molecule",
+    get visible() { return root.visible && atoms.length > 0; },
+    get name() { return lastLabel; },
+    get group() { return molGroup; },
+    get spin() { return spin; },
+    setSpin(v) { spin = !!v; },
+    meshes: () => atoms.map((a) => a.sphere),
+    labelOf: (m) => {
+      const a = m?.userData?.atom;
+      return a ? `${a.sym}${a.index}` : "Atom";
+    },
+    select(m) {
+      if (selected && selected !== m) setBoost(selected, 0);
+      selected = m || null;
+      highlightBondsOf(selected);
+      if (selected) setBoost(selected, 0.85); else hideTip();
+    },
+    boost: (m, v) => setBoost(m, v),
+    commitTransform(m) {
+      const rec = atoms.find((a) => a.sphere === m);
+      if (rec) { rec.home.copy(m.position); rec.base.copy(m.position); }
+      layoutBonds();
+    },
+    settle() { rebuildBonds(); buildLegend(); },
+    refreshUi() { buildLegend(); },
+    detach: editDetachAtom,
+    attach: editAttachAtom,
+    addAtom: editAddAtom,
+    setElement: editSetElement,
+    rebuildBonds,
+    elements: () => Object.keys(ELEMENTS),
+    spec: editSpec,
+    slug: () => String(lastLabel).toLowerCase().replace(/[^a-z0-9]+/g, "_") || "molecule",
+  },
+};

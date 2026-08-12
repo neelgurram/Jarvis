@@ -31,6 +31,7 @@ design_loop = None
 code_lab = None
 rnd_mode = None
 design = None
+edit_store = None
 agent = None
 
 
@@ -38,7 +39,7 @@ async def startup(bus) -> None:
     global memory, budget, router, resource_monitor, smart_home, lab, tutor, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
         desktop_control, research, simulation, scenario, design_loop, code_lab, \
-        rnd_mode, design, agent
+        rnd_mode, design, edit_store, agent
 
     import asyncio
 
@@ -156,6 +157,16 @@ async def startup(bus) -> None:
         design = DesignEngine(memory, router, bus)
     except Exception:
         log.exception("design engine failed to start")
+
+    try:
+        # UNIVERSAL EDIT LAYER persistence — edit.save from the browser's edit
+        # mode. Constructed after the design engine so an edited design spec can
+        # be re-exported to STL through it.
+        from .edit_save import EditStore
+
+        edit_store = EditStore(bus)
+    except Exception:
+        log.exception("edit store failed to start")
 
     try:
         # R&D MODE — smart router over the engines above (research, simulation,

@@ -900,6 +900,70 @@ window.Panels?.register({
   onClose: closeViewer,
 });
 
+/* ---------- UNIVERSAL EDIT LAYER hooks (client/js/ui/edit-mode.js) ---------
+   The viewer already owns move/rotate/hide/expand for library models; the edit
+   layer adds the direct-manipulation gizmo, colour, delete, duplicate and add.
+   Every positional write must go through exploder.commitHome() or the next
+   frame snaps the part back to its baked home. */
+window.HoloView = {
+  get id() { return current?.id || null; },
+  get name() { return current?.name || null; },
+  get hasModel() { return !!current && root.visible; },
+
+  __edit: {
+    kind: "model",
+    get visible() { return root.visible && !!current; },
+    get name() { return current?.name || "Model"; },
+    get group() { return current?.group || null; },
+    get spin() { return spin; },
+    setSpin(v) { spin = !!v; },
+    meshes: () => partMeshes(),
+    labelOf: (m) => m?.userData?.part?.name || "Part",
+    setLabel(m, text) { if (m?.userData?.part) m.userData.part.name = String(text || "Part"); },
+    select: (m) => selectPart(m || null),
+    boost: (m, v) => setBoost(m, v),
+    commitTransform: (m) => exploder.commitHome(m),
+    settle() {
+      const parts = partMeshes().slice(0, 40).map((m) => m.userData.part.name);
+      JBus.send("hologram.state", { object: current?.id || null, parts });
+    },
+    refreshUi() {},
+    detach(mesh) {
+      if (!mesh?.parent) return null;
+      const token = { mesh, parent: mesh.parent };
+      exploder.removePart(mesh);
+      mesh.parent.remove(mesh);
+      if (selected === mesh) selectPart(null);
+      if (hovered === mesh) hovered = null;
+      return token;
+    },
+    attach(token) {
+      if (!token?.mesh || !token.parent) return null;
+      token.parent.add(token.mesh);
+      exploder.addPart(token.mesh);
+      return token.mesh;
+    },
+    addMesh(mesh) {
+      if (!current?.group || !mesh) return null;
+      current.group.add(mesh);
+      exploder.addPart(mesh);
+      return mesh;
+    },
+    /** Rough model extent in group-local units — sizes new primitives. */
+    deviceSpan() {
+      const ms = partMeshes();
+      if (!ms.length) return 1;
+      const box = new THREE.Box3();
+      for (const m of ms) box.expandByObject(m);
+      if (box.isEmpty()) return 1;
+      const size = box.getSize(new THREE.Vector3());
+      return Math.max(size.x, size.y, size.z, 0.2);
+    },
+    spec: () => ({ object: current?.id || null, name: current?.name || "" }),
+    slug: () => String(current?.id || "model"),
+  },
+};
+
 function syncPanel() {
   if (!panelBody) return;
   const ex = panelBody.querySelector("#holo-explode");

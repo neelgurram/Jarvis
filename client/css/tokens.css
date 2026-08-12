@@ -111,15 +111,16 @@
   --parallax-y: 0px;
 }
 
-/* The quality governor writes body.q-med / body.q-low. Heavy glass and 3D are
-   the first things to go when frames get expensive — the layout never moves. */
+/* The quality governor writes body.q-med / body.q-low; the layout never moves.
+   The 3D itself is compositor work and stays — what actually costs frames is
+   the backdrop blur, so that is what gets cut hardest. */
 body.q-low {
-  --glass-blur: blur(5px) saturate(1.1);
-  --perspective: none;
-  --tilt-max: 0deg;
-  --depth-back: 0px;
+  --glass-blur: blur(4px) saturate(1.05);
+  --perspective: 2400px;
+  --tilt-max: 1.8deg;
+  --depth-back: -22px;
 }
-body.q-med { --glass-blur: blur(9px) saturate(1.15); --tilt-max: 2.2deg; --depth-back: -28px; }
+body.q-med { --glass-blur: blur(9px) saturate(1.15); --tilt-max: 2.6deg; --depth-back: -32px; }
 
 @media (prefers-reduced-motion: reduce) {
   :root { --tilt-max: 0deg; --depth-back: 0px; --t-slow: 0.01s; }

@@ -52,6 +52,7 @@ CLIENT_PUB_ALLOW = (
     "style.command", "research.request", "simulate.request", "code.request",
     "rnd.request", "scenario.request", "design.adjust", "design.request",
     "hologram.request", "hologram.state", "whiteboard.command",
+    "edit.save", "edit.command",
     "budget.get", "telemetry.get", "memory.command", "voice.transcript",
     "voice.interrupt", "voice.command", "screen.stream", "desktop.abort",
 )
@@ -61,7 +62,7 @@ CLIENT_FWD_PATTERNS = (
     "chat.*", "ui.*", "confirm.request", "hologram.*", "molsim.*", "whiteboard.*",
     "telemetry.update", "budget.*", "smarthome.*", "lab.*", "tutor.*",
     "style.*", "research.*", "simulation.*", "sim.*", "scenario.*", "design.*", "code.*", "rnd.*",
-    "toast", "gesture.key", "memory.state", "agent.*",
+    "toast", "gesture.key", "memory.state", "agent.*", "edit.*",
     "voice.*", "screen.*",
 )
 

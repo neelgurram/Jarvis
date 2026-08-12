@@ -108,6 +108,25 @@ async def on_chat_user(topic: str, data) -> None:
     if not text:
         return
 
+    # REAL-DATA INSTANT ANSWERS FIRST. "What time is it", "what's the date",
+    # arithmetic — these need the actual clock/computation, never a language
+    # model (Gemini has no clock and will HALLUCINATE the time). Runs before the
+    # question guard, which would otherwise send "what time is it" to the brain.
+    try:
+        from .brains.offline_brain import try_instant
+
+        instant = try_instant(text)
+    except Exception:
+        instant = None
+    if instant is not None:
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", instant, session)
+        await bus.publish(
+            "chat.reply", {"text": instant, "speak": True, "tier": "instant"}
+        )
+        return
+
     # "Pull up the app / open the display" — a real action, never an LLM
     # promise. Forces a window up even if one is lost behind other windows.
     if re.search(
