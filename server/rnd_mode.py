@@ -583,7 +583,11 @@ class RnDMode:
                 pass
 
         subject = names[0] if names else data.get("label", "structure")
-        if checks:
+        # Only SPEAK a verdict when the user is actually in an R&D / verify flow
+        # (an active rnd.request is pending). A casual "show me caffeine" should
+        # just show the molecule — not have JARVIS announce "Verified, sir." over
+        # every hologram, which read as noise and pre-empted the real reply.
+        if checks and self._pending:
             await self._emit_accuracy(checks, "chemistry", subject)
 
     async def on_hologram_load(self, topic: str, data) -> None:

@@ -45,9 +45,26 @@ _ACTION_VERBS = (
     r"research|look up|find out|write|code|draw|sketch|fuse|combine|print|"
     r"see if|see whether|tell me if|work out|figure out"
 )
+# A second clause after a conjunction that begins with EITHER an action verb OR
+# an interrogative ("...and also what is the capital of France") marks a compound
+# request. The old version only saw action verbs, so a second QUESTION was
+# silently dropped.
+_QUESTION_WORDS = (
+    r"what|what's|whats|why|how|who|whom|whose|when|where|which|is|are|was|were|"
+    r"do|does|did|can you|could you|tell me|explain|describe|define|list"
+)
 _MULTI_INTENT_RE = re.compile(
-    rf"\b(?:and|then|after that|also|plus|,)\s+(?:then\s+|also\s+)?"
-    rf"(?:{_ACTION_VERBS})\b",
+    rf"\b(?:and|then|after that|also|plus|;|,)\s+(?:then\s+|also\s+)?"
+    rf"(?:{_ACTION_VERBS}|{_QUESTION_WORDS})\b",
+    re.I,
+)
+
+# An interrogative opener. These are QUESTIONS — they must reach the reasoning
+# brain (Gemini), never a single-purpose regex engine that answers "Verified,
+# sir." to "what is a transistor".
+_QUESTION_OPEN_RE = re.compile(
+    rf"^\s*(?:{_QUESTION_WORDS}|has|have|should|would|will|difference between|"
+    r"in one sentence|in short)\b",
     re.I,
 )
 
@@ -55,6 +72,34 @@ _MULTI_INTENT_RE = re.compile(
 def _is_compound(text: str) -> bool:
     """True when one message asks for two or more distinct actions."""
     return len(text.split()) >= 6 and bool(_MULTI_INTENT_RE.search(text))
+
+
+_ACTION_RE = re.compile(
+    r"\b(?:show|project|display|render|make|build|create|design|model|simulate|"
+    r"run|draw|sketch|fuse|combine|print|open|pull up|bring up|generate|explode|"
+    r"expand|rotate|highlight|test (?:if|whether|it)|swing)\b",
+    re.I,
+)
+
+
+def _has_action(text: str) -> bool:
+    """True when the message asks JARVIS to DO something visual/physical (needs a
+    tool), as opposed to just answer a question."""
+    return bool(_ACTION_RE.search(text))
+
+
+def _is_question(text: str) -> bool:
+    """True for interrogative phrasing that the reasoning brain should own.
+
+    Deliberately does NOT match imperative commands ("show me caffeine",
+    "run a simulation") — those keep their fast deterministic paths. Polite
+    commands ("can you show me...") are excluded so they still route normally.
+    """
+    t = text.strip()
+    if re.match(r"^\s*(?:can|could|would|will)\s+you\s+(?:show|make|build|run|"
+                r"design|simulate|open|draw|create|project|display|fuse)\b", t, re.I):
+        return False
+    return bool(_QUESTION_OPEN_RE.match(t))
 
 
 async def on_chat_user(topic: str, data) -> None:
@@ -121,7 +166,7 @@ async def on_chat_user(topic: str, data) -> None:
     # MULTI-PART REQUEST -> the agent, which can run several engines in one turn.
     # Placed above the single-intent regexes on purpose: they would each grab the
     # first half and drop the rest.
-    if agent is not None and _is_compound(text):
+    if agent is not None and _is_compound(text) and _has_action(text):
         await bus.publish("chat.thinking", {"path": "deep"})
         await bus.publish("chat.ack", {"text": persona.acknowledgment(), "speak": True})
         await _run_agent(text, session, "deep")
@@ -140,6 +185,17 @@ async def on_chat_user(topic: str, data) -> None:
         await bus.publish("diy.request", {"query": text, "session": session})
         if memory:
             memory.add_message("user", text, session)
+        return
+
+    # QUESTIONS GO TO THE BRAIN. A plain question ("what is a transistor", "how
+    # does an engine work", "what's the capital of France") must reach the
+    # reasoning agent (Gemini + tools), NOT the R&D/simulation/research regex
+    # engines below — those were answering questions with "Verified, sir." and
+    # dropping half of compound questions. The agent can still call show_molecule
+    # / run_simulation / etc. itself when a question genuinely needs a tool.
+    if _is_question(text) and not _has_action(text):
+        await bus.publish("chat.thinking", {"path": intent.path})
+        await _plain_answer(text, session, intent)
         return
 
     # Molecular lab (fires BEFORE the hologram-library fallback, since "show me"
@@ -535,7 +591,14 @@ async def on_chat_user(topic: str, data) -> None:
         await _run_agent(text, session, intent.path, intent.modules)
         return
 
-    # Assemble context: persona + durable memory + style profile when asked.
+    await _plain_answer(text, session, intent)
+
+
+async def _plain_answer(text: str, session: str, intent) -> None:
+    """A direct, brief Gemini completion — NO tools. This is the right path for
+    a plain question ("what is a transistor"): the full agent loop over 15 tools
+    wanders into calculate/rnd and answers "Verified, sir." instead of the
+    actual answer. Questions want a straight answer, so they come here."""
     messages = [{"role": "system", "content": persona.SYSTEM_PROMPT}]
     for note in _context_notes(text, intent):
         messages.append({"role": "system", "content": note})
@@ -547,7 +610,7 @@ async def on_chat_user(topic: str, data) -> None:
     messages.append({"role": "user", "content": text})
 
     try:
-        text_out, tier = await router.generate(messages, path=intent.path)
+        text_out, tier = await router.generate(messages, path=getattr(intent, "path", "fast"))
     except Exception:
         log.exception("router failed")
         text_out, tier = (
@@ -562,7 +625,8 @@ async def on_chat_user(topic: str, data) -> None:
 
     await bus.publish(
         "chat.reply",
-        {"text": text_out, "speak": True, "tier": tier, "modules": intent.modules},
+        {"text": text_out, "speak": True, "tier": tier,
+         "modules": getattr(intent, "modules", [])},
     )
 
 

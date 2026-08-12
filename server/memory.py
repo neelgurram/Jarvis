@@ -77,16 +77,22 @@ _REMEMBER_RE = re.compile(r"\bremember(?:\s+that)?\s+([^\n]{3,240})", re.IGNOREC
 
 # Standing instructions — "from now on...", "I want you to always..." — these
 # are how Neel tunes JARVIS by voice, and they must stick forever.
-_INSTRUCTION_RE = re.compile(
-    r"\b(?:from now on[, ]*|going forward[, ]*)?"
-    r"(?:i (?:want|need) you to|you should(?: always)?|always|whenever i ask"
-    r"(?: you)?(?: a question| something)?[, ]*(?:i want you to)?)\s+"
-    r"([^\n]{4,200})",
+# A DURABLE instruction needs an explicit forever-marker. A bare "I want you to
+# explain photosynthesis" is a ONE-TIME request, not a standing rule — capturing
+# those as permanent instructions (injected into every future prompt) is what
+# made JARVIS jam "speak only about CVS, GLUE, web, fluid" into unrelated answers.
+_INSTRUCTION_TRIGGER = re.compile(
+    r"\bfrom now on\b|\bgoing forward\b|\bin the future\b|\bevery time\b|"
+    r"\bfrom here on\b|\bpermanently\b|\byou should always\b|"
+    r"\balways (?:answer|reply|respond|call me|speak|use|remember|address)\b|"
+    r"\bwhenever i (?:ask|say|talk|speak)\b",
     re.IGNORECASE,
 )
-_INSTRUCTION_TRIGGER = re.compile(
-    r"\bfrom now on\b|\bgoing forward\b|\bi (?:want|need) you to\b|"
-    r"\byou should always\b|\bwhenever i ask\b",
+_INSTRUCTION_RE = re.compile(
+    r"\b(?:from now on[, ]*|going forward[, ]*|in the future[, ]*|"
+    r"from here on[, ]*|every time[, ]*|whenever i (?:ask|say)[^,]*[, ]*|"
+    r"you should always|always|permanently)\s+"
+    r"(?:i (?:want|need) you to\s+)?([^\n]{4,200})",
     re.IGNORECASE,
 )
 
