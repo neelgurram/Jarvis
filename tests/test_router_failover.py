@@ -119,6 +119,36 @@ def test_all_gemini_benched_still_retries_when_there_is_no_backup(monkeypatch):
     assert tier == "gemini", "with no backup, Gemini must still be tried"
 
 
+def test_rate_limited_backup_is_benched_briefly_not_for_half_an_hour():
+    """Gemini meters per DAY, Groq per MINUTE. Applying Gemini's 30-minute
+    bench to Groq threw away a healthy backup brain after one burst — and with
+    every model benched the agent lost tool calling entirely."""
+    assert llm_router._RATE_BENCH_S <= 120, "a per-minute limit needs a short bench"
+    assert llm_router._QUOTA_BENCH_S >= 600, "a per-day quota still needs a long one"
+
+
+@pytest.mark.parametrize("msg,expected", [
+    ("Rate limit reached. Please try again in 1m23.456s", 84.456),
+    ("try again in 8.5s", 9.5),
+    ("no hint at all", None),
+])
+def test_provider_retry_hint_is_honoured(msg, expected):
+    """If the provider says when to come back, believe it rather than guess."""
+    got = llm_router._retry_after_s(Exception(msg))
+    assert got == pytest.approx(expected) if expected else got is None
+
+
+def test_all_models_rate_limited_says_so_accurately(monkeypatch):
+    """The old message claimed "no free provider is configured", which sent you
+    hunting for a missing key that was never missing."""
+    r = _router(monkeypatch, gemini_ok=False, free_ok=True)
+    for m in r._provider_models["groq"]:
+        r._gemini_benched[f"groq:{m}"] = 9e18
+    with pytest.raises(Exception) as exc:
+        asyncio.run(r._free_call([{"role": "user", "content": "hi"}], "fast"))
+    assert "not configured" not in str(exc.value).lower()
+
+
 def test_no_free_keys_configured_is_a_clean_noop(monkeypatch):
     """With no keys the tier must vanish silently — old behavior, unchanged."""
     monkeypatch.setattr(settings, "groq_api_key", "")

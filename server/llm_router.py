@@ -27,6 +27,7 @@ deliberately instead of silently pretending it acted.
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from .brains import (
@@ -51,6 +52,23 @@ _DEEP_MAX_TOKENS = 8192
 # out again; 30 minutes is a compromise between that and recovering from a
 # transient per-minute burst.
 _QUOTA_BENCH_S = 1800
+
+# Groq/Cerebras/OpenRouter meter per MINUTE (requests+tokens), not per day, so
+# their 429s clear in seconds. Benching one for Gemini's 30 minutes threw away
+# a perfectly healthy backup brain after a single burst — and with every model
+# benched the agent lost tool calling entirely and answered "my local reasoning
+# model appears to be offline" while holding real computed results.
+_RATE_BENCH_S = 45.0
+
+
+def _retry_after_s(exc: Exception) -> float | None:
+    """Seconds the provider asked us to wait, if it said so ("try again in 1m2.5s")."""
+    m = re.search(r"try again in\s+(?:(\d+)m)?([\d.]+)s", str(exc), re.I)
+    if not m:
+        return None
+    mins = float(m.group(1) or 0)
+    secs = float(m.group(2) or 0)
+    return min(600.0, mins * 60 + secs + 1.0)
 
 
 def _is_quota_error(exc: Exception) -> bool:
@@ -293,15 +311,21 @@ class Router:
                 except Exception as exc:
                     last = exc
                     if _is_quota_error(exc):
-                        self._gemini_benched[f"{provider}:{model}"] = now + _QUOTA_BENCH_S
+                        wait = _retry_after_s(exc) or _RATE_BENCH_S
+                        self._gemini_benched[f"{provider}:{model}"] = now + wait
                         log.warning(
-                            "router: %s/%s out of free quota — benched for %d min",
-                            provider, model, _QUOTA_BENCH_S // 60,
+                            "router: %s/%s rate-limited — benched %.0fs",
+                            provider, model, wait,
                         )
                     else:
                         log.warning("router: %s/%s failed (%s)", provider, model, exc)
-        if not tried and last is None:
-            raise RuntimeError("no free provider is configured")
+        if not tried:
+            if last is None and not settings.free_providers:
+                raise RuntimeError("no free provider is configured")
+            # Everything is briefly rate-limited rather than absent. Say so
+            # accurately — "not configured" sent people hunting for a missing key.
+            raise last or RuntimeError(
+                "every free provider model is rate-limited right now")
         raise last or RuntimeError("no free provider answered")
 
     async def _gemini_call(

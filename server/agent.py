@@ -144,6 +144,38 @@ def _compact(value, limit: int = 900) -> str:
     return text if len(text) <= limit else text[:limit] + "...(truncated)"
 
 
+def _summarize_results(messages: list[dict], steps: list[dict]) -> str:
+    """Read finished tool results back WITHOUT a language model.
+
+    Used only when every reasoning tier is unreachable but the tools already
+    ran. The engines return human-readable `steps`, so this states what was
+    actually computed and adds nothing — no interpretation, no new numbers.
+    """
+    lines: list[str] = []
+    for msg in messages:
+        if msg.get("role") != "tool":
+            continue
+        content = msg.get("content")
+        result = content.get("result") if isinstance(content, dict) else content
+        if isinstance(result, str):
+            try:
+                result = json.loads(result)
+            except Exception:
+                continue
+        if not isinstance(result, dict):
+            continue
+        for s in (result.get("steps") or [])[:8]:
+            s = str(s).strip()
+            if s and s not in lines:
+                lines.append(s)
+    if not lines:
+        return ""
+    ran = ", ".join(dict.fromkeys(s["tool"] for s in steps if s.get("ok")))
+    head = (f"My reasoning models are unreachable, sir, but {ran} already ran. "
+            "Here is exactly what it computed:")
+    return head + "\n- " + "\n- ".join(lines[:8])
+
+
 class Agent:
     """ReAct-style tool-using loop over the shared tool registry."""
 
@@ -356,11 +388,22 @@ class Agent:
             answer, tier = await self.router.generate(messages, path=path)
         except Exception:
             log.exception("agent: plain fallback failed")
-            answer, tier = (
-                "I hit a fault in my reasoning pipeline, sir. The local systems "
-                "remain online.",
-                "offline",
-            )
+            answer, tier = "", "offline"
+
+        # Every language tier is down, but the TOOLS already ran and produced
+        # real numbers. Reporting "my reasoning model is offline" while holding
+        # a finished simulation throws away the answer the user actually asked
+        # for — so read the results out deterministically instead.
+        if tier == "offline" and steps:
+            summary = _summarize_results(messages, steps)
+            if summary:
+                return {
+                    "text": summary, "tier": "tools", "steps": steps,
+                    "presented": presented, "tools": [s["tool"] for s in steps],
+                }
+        if not answer and tier == "offline":
+            answer = ("I hit a fault in my reasoning pipeline, sir. The local "
+                      "systems remain online.")
         answer = _scrub_false_claims(answer, acted=bool(steps))
         return {
             "text": answer or self._nothing_to_say(presented),

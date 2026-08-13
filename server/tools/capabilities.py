@@ -105,6 +105,42 @@ def wire(bus) -> None:
         )
         return {"ok": True, "presented": True, "simulated": query}
 
+    async def simulate_impact(args: dict):
+        """Physical EVENTS — a punch, a crash, a fall. Neither the making
+        simulator (materials) nor the scenario rig (strands) covered these, so
+        the agent had no honest option and improvised."""
+        from ..impact_sim import collision, fall, strike
+
+        args = args or {}
+        event = str(args.get("event", "")).lower().strip()
+        try:
+            if event in ("collision", "crash", "impact_two_body"):
+                res = collision(
+                    _num(args.get("mass_kg"), 1000.0), _num(args.get("speed_ms"), 15.0),
+                    _num(args.get("mass2_kg"), 0.0), _num(args.get("speed2_ms"), 0.0),
+                    contact_ms=_num(args.get("contact_ms"), 100.0),
+                    elastic=bool(args.get("elastic")),
+                )
+            elif event in ("fall", "drop", "landing"):
+                res = fall(_num(args.get("mass_kg"), 80.0),
+                           _num(args.get("height_m"), 2.0),
+                           contact_ms=_num(args.get("contact_ms"), 100.0))
+            else:
+                res = strike(
+                    event or "punch",
+                    mass_kg=args.get("mass_kg"), speed_ms=args.get("speed_ms"),
+                    contact_ms=args.get("contact_ms"),
+                    target=str(args.get("target", "head")),
+                )
+        except Exception:
+            log.exception("impact sim failed")
+            return {"ok": False, "error": "impact simulation failed"}
+
+        await bus.publish("sim.impact", res)
+        # The agent narrates this one itself — the numbers ARE the answer, so
+        # they are returned rather than announced by an engine.
+        return {"ok": True, **res}
+
     async def rnd_mode(args: dict):
         """R&D mode was the ONE engine with no tool: it could only ever be
         reached by its own regex branch, so the agent was unable to choose it."""
@@ -267,10 +303,14 @@ def wire(bus) -> None:
     )
     _register_if_absent(
         "run_simulation",
-        "Run the making-simulator: work out how a material or substance would "
-        "actually be made, build it, animate the synthesis, and report real "
-        "properties. Use for 'simulate making web fluid', 'synthesise a stronger "
-        "polymer', 'how would I actually make this'.",
+        "Run the MAKING-simulator: work out how a MATERIAL OR SUBSTANCE would "
+        "actually be manufactured, build it, animate the synthesis, and report "
+        "real properties. Use ONLY for 'simulate making web fluid', 'synthesise "
+        "a stronger polymer', 'how would I actually make this'. "
+        "DO NOT use it for an EVENT — a punch, a fight, a crash, a fall, a "
+        "person doing something — it cannot simulate those and will answer about "
+        "a material instead, which looks like a confident answer to a question "
+        "nobody asked. Use simulate_impact for events.",
         {
             "type": "object",
             "properties": {
@@ -283,6 +323,39 @@ def wire(bus) -> None:
         },
         run_simulation,
         aliases=("simulate",),  # simulation.py's own tool returns real results
+    )
+    _register_if_absent(
+        "simulate_impact",
+        "Simulate a physical EVENT and get real mechanics back: a punch, kick or "
+        "slap; a collision or car crash; a fall or landing. Returns energy, "
+        "impulse, average and peak force, and deceleration in g, with its "
+        "assumptions stated. USE THIS whenever the user asks to simulate "
+        "something HAPPENING (people fighting, things colliding, someone "
+        "falling) — run_simulation is only for how a MATERIAL is manufactured "
+        "and must not be used for events. Report the numbers and say plainly "
+        "that it is rigid-body mechanics, not an injury or damage model.",
+        {
+            "type": "object",
+            "properties": {
+                "event": {
+                    "type": "string",
+                    "description": "punch|jab|cross|hook|kick|slap|headbutt "
+                                   "|collision|crash|fall",
+                },
+                "mass_kg": {"type": "number",
+                            "description": "Effective striking mass, or body 1 mass."},
+                "speed_ms": {"type": "number"},
+                "contact_ms": {"type": "number",
+                               "description": "Contact/stopping time in ms."},
+                "mass2_kg": {"type": "number", "description": "Collision: body 2."},
+                "speed2_ms": {"type": "number"},
+                "height_m": {"type": "number", "description": "Fall height."},
+                "elastic": {"type": "boolean"},
+                "target": {"type": "string", "description": "head|jaw|body|torso"},
+            },
+            "required": ["event"],
+        },
+        simulate_impact,
     )
     _register_if_absent(
         "rnd_mode",
