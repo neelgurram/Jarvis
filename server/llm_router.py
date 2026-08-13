@@ -33,6 +33,7 @@ from .brains import (
     gemini_client,
     offline_brain,
     ollama_client,
+    openai_compat,
     perplexity_client,
     xai_client,
 )
@@ -70,8 +71,14 @@ class Router:
         # Cumulative Gemini usage this process. Free tier — we log, never bill.
         self.gemini_calls: int = 0
         self.gemini_tokens: int = 0
-        # model name -> unix time it may be tried again (free-tier 429 bench)
+        # "model" or "provider:model" -> unix time it may be tried again
+        # (free-tier 429 bench, shared by Gemini and the OpenAI-compatible tiers)
         self._gemini_benched: dict[str, float] = {}
+        # Per-provider verified model lists, filled at startup from each
+        # provider's /models endpoint so a stale configured name is dropped
+        # instead of burning a request per call to rediscover a 404.
+        self._provider_models: dict[str, list[str]] = {}
+        self.free_calls: int = 0
 
     async def startup(self) -> None:
         try:
@@ -79,14 +86,38 @@ class Router:
         except Exception:
             self.ollama_model = None
         await self._deep_local_check()
+        await self._verify_free_providers()
         log.info(
-            "router online — gemini=%s local=%s deep-local=%s grok=%s perplexity=%s",
+            "router online — gemini=%s free=%s local=%s deep-local=%s grok=%s perplexity=%s",
             settings.gemini_text_model if settings.gemini_enabled else "no key",
+            ",".join(f"{p}({len(m)})" for p, m in self._provider_models.items()) or "none",
             self.ollama_model or "offline",
             settings.ollama_deep_model if self.deep_local_available else "absent",
             bool(settings.xai_api_key),
             bool(settings.perplexity_api_key),
         )
+
+    async def _verify_free_providers(self) -> None:
+        """Keep only configured models the provider actually serves today."""
+        for provider in settings.free_providers:
+            wanted = settings.provider_models(provider)
+            available = await openai_compat.list_models(provider)
+            if available is None:  # unreachable — trust the config, try anyway
+                self._provider_models[provider] = wanted
+                continue
+            good = [m for m in wanted if m in available]
+            missing = [m for m in wanted if m not in available]
+            if missing:
+                log.warning(
+                    "router: %s does not serve %s — dropping (set %s_MODELS to "
+                    "override)", provider, ", ".join(missing), provider.upper(),
+                )
+            if not good and available:
+                # Every configured name is stale: fall back to the provider's
+                # own catalog so the tier still works instead of going dark.
+                good = available[:1]
+                log.warning("router: %s falling back to %s", provider, good[0])
+            self._provider_models[provider] = good
 
     def describe(self) -> dict:
         return {
@@ -99,7 +130,10 @@ class Router:
             ),
             "gemini_calls": self.gemini_calls,
             "gemini_tokens": self.gemini_tokens,
-            "tool_calling": settings.gemini_enabled,
+            "free_providers": settings.free_providers,
+            "free_provider_models": dict(self._provider_models),
+            "free_calls": self.free_calls,
+            "tool_calling": bool(settings.gemini_enabled or settings.free_providers),
             "ollama_model": self.ollama_model,
             "ollama_deep_model": settings.ollama_deep_model,
             "ollama_deep_available": bool(self.deep_local_available),
@@ -117,6 +151,9 @@ class Router:
                 result = await self._try_gemini(messages, "deep")
                 if result is not None:
                     return result
+                result = await self._try_free(messages, "deep")
+                if result is not None:
+                    return result
                 result = await self._try_deep(messages)
                 if result is not None:
                     return result
@@ -126,15 +163,21 @@ class Router:
                 result = await self._try_gemini(messages, "deep")
                 if result is not None:
                     return result
+                result = await self._try_free(messages, "deep")
+                if result is not None:
+                    return result
                 result = await self._try_deep(messages)
                 if result is not None:
                     return result
                 result = await self._try_local_deep(messages)
                 if result is not None:
                     return result
-                return await self._fast(messages)
+                return await self._fast(messages, skip_deep_local=True)
 
             result = await self._try_gemini(messages, "fast")
+            if result is not None:
+                return result
+            result = await self._try_free(messages, "fast")
             if result is not None:
                 return result
             return await self._fast(messages)
@@ -148,15 +191,36 @@ class Router:
     ) -> tuple[str, list[dict], dict, str]:
         """One tool-calling turn for the agent loop (server/agent.py).
 
-        Returns (text, tool_calls, usage, tier). Only Gemini can do this today;
-        raises RuntimeError when no tool-capable tier is reachable so the agent
-        degrades to a plain completion rather than faking an action.
+        Returns (text, tool_calls, usage, tier). Gemini first, then the other
+        FREE tool-capable providers — losing Gemini's daily quota must NOT take
+        the agent's 43 tools offline, which is what used to make JARVIS dumb.
+        Raises RuntimeError only when every tool-capable tier is unreachable, so
+        the agent degrades to a plain completion rather than faking an action.
         """
-        if not settings.gemini_enabled:
+        if settings.gemini_enabled:
+            try:
+                text, calls, usage = await self._gemini_call(
+                    messages, path, tools=tools
+                )
+                self._book_gemini(usage, "agent")
+                return text, calls, usage, "gemini"
+            except Exception as exc:
+                if not settings.free_providers:
+                    raise
+                log.warning(
+                    "router: gemini tool call failed (%s) — trying free tiers", exc
+                )
+        elif not settings.free_providers:
             raise RuntimeError("no tool-capable model is configured")
-        text, calls, usage = await self._gemini_call(messages, path, tools=tools)
-        self._book_gemini(usage, "agent")
-        return text, calls, usage, "gemini"
+
+        text, calls, usage = await self._free_call(messages, path, tools=tools)
+        self.free_calls += 1
+        tier = str(usage.get("provider") or "free")
+        log.info(
+            "router: agent served by %s (%s, %d tokens)",
+            tier, usage.get("model"), usage.get("total_tokens") or 0,
+        )
+        return text, calls, usage, tier
 
     # ---- tiers -----------------------------------------------------------
 
@@ -175,6 +239,70 @@ class Router:
             return None
         self._book_gemini(usage, path)
         return text, "gemini"
+
+    async def _try_free(
+        self, messages: list[dict], path: str
+    ) -> tuple[str, str] | None:
+        """Tier 0.5 — the other FREE tool-capable brains (Groq/Cerebras/...).
+
+        Sits directly under Gemini on every path: when Gemini's daily quota is
+        gone these still answer at full quality, instead of dropping straight
+        to a small local model.
+        """
+        try:
+            text, _calls, usage = await self._free_call(messages, path)
+        except Exception as exc:
+            log.warning("router: free tiers failed (%s), falling through", exc)
+            return None
+        if not text:
+            return None
+        self.free_calls += 1
+        log.info(
+            "router: served by %s (%s, %s path, %d tokens)",
+            usage.get("provider"), usage.get("model"), path,
+            usage.get("total_tokens") or 0,
+        )
+        return text, str(usage.get("provider") or "free")
+
+    async def _free_call(
+        self, messages: list[dict], path: str, tools: list[dict] | None = None
+    ) -> tuple[str, list[dict], dict]:
+        """Walk every configured free provider/model. Raises if all refuse."""
+        fast = path == "fast"
+        kwargs = dict(
+            tools=tools,
+            temperature=0.3 if tools else 0.4,
+            max_output_tokens=_FAST_MAX_TOKENS if fast else _DEEP_MAX_TOKENS,
+            timeout=(60.0 if tools else 45.0) if fast else 120.0,
+        )
+        now = time.time()
+        last: Exception | None = None
+        tried = False
+        for provider in settings.free_providers:
+            models = self._provider_models.get(
+                provider, settings.provider_models(provider)
+            )
+            for model in models:
+                if self._gemini_benched.get(f"{provider}:{model}", 0.0) > now:
+                    continue
+                tried = True
+                try:
+                    return await openai_compat.generate(
+                        messages, model=model, provider=provider, **kwargs
+                    )
+                except Exception as exc:
+                    last = exc
+                    if _is_quota_error(exc):
+                        self._gemini_benched[f"{provider}:{model}"] = now + _QUOTA_BENCH_S
+                        log.warning(
+                            "router: %s/%s out of free quota — benched for %d min",
+                            provider, model, _QUOTA_BENCH_S // 60,
+                        )
+                    else:
+                        log.warning("router: %s/%s failed (%s)", provider, model, exc)
+        if not tried and last is None:
+            raise RuntimeError("no free provider is configured")
+        raise last or RuntimeError("no free provider answered")
 
     async def _gemini_call(
         self, messages: list[dict], path: str, tools: list[dict] | None = None
@@ -287,13 +415,24 @@ class Router:
                 self.deep_local_available = settings.ollama_deep_model in names
         return bool(self.deep_local_available)
 
-    async def _fast(self, messages: list[dict]) -> tuple[str, str]:
+    async def _fast(
+        self, messages: list[dict], skip_deep_local: bool = False
+    ) -> tuple[str, str]:
+        # Prefer the BIGGER local model when it's installed. This is the last
+        # stop before the rule-based brain, so quality matters more than speed:
+        # answering from a 3B model here is exactly what "talks in circles"
+        # sounded like. The small model stays the fallback of the fallback.
+        # skip_deep_local: the deep path already tried it — don't pay twice.
+        if not skip_deep_local and await self._deep_local_check():
+            result = await self._try_local_deep(messages)
+            if result is not None:
+                return result
         try:
             model = self.ollama_model or await ollama_client.detect_model()
             if model:
                 self.ollama_model = model
             text = await ollama_client.generate(messages, model=model)
-            log.info("router: served by local model")
+            log.info("router: served by local model (%s)", model)
             return text, "local"
         except Exception:
             log.info("router: local model unavailable, using offline brain")

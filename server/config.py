@@ -61,6 +61,26 @@ class Settings:
         "GEMINI_MODEL_TEXT_FALLBACKS", "gemini-flash-latest,gemini-3-flash-preview"
     )
 
+    # Tier 0.5 — additional FREE tool-capable brains (OpenAI-compatible API).
+    # Gemini's free tier is metered per model per day; when it runs dry these
+    # keep the AGENT alive instead of dropping to a small local model that
+    # can't call tools. All free, so like Gemini they are never budget-gated.
+    # Blank key = tier skipped entirely.
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+    groq_models: str = os.getenv(
+        "GROQ_MODELS", "llama-3.3-70b-versatile,openai/gpt-oss-120b,qwen/qwen3-32b"
+    )
+    cerebras_api_key: str = os.getenv("CEREBRAS_API_KEY", "")
+    cerebras_models: str = os.getenv("CEREBRAS_MODELS", "llama-3.3-70b,gpt-oss-120b")
+    openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "")
+    openrouter_models: str = os.getenv(
+        "OPENROUTER_MODELS", "meta-llama/llama-3.3-70b-instruct:free"
+    )
+    # Order the free tool-capable providers are tried in, after Gemini.
+    free_provider_order: str = os.getenv(
+        "FREE_PROVIDER_ORDER", "groq,cerebras,openrouter"
+    )
+
     # Budget governor — HARD caps, exactly per master plan Phase 5.
     grok_monthly_cap_usd: float = 5.00
     perplexity_monthly_cap_usd: float = 5.00
@@ -115,6 +135,27 @@ class Settings:
             if name and name not in names:
                 names.append(name)
         return [n for n in names if n]
+
+    def provider_models(self, provider: str) -> list[str]:
+        """Configured model names for a free OpenAI-compatible provider."""
+        raw = str(getattr(self, f"{provider}_models", "") or "")
+        seen: list[str] = []
+        for name in raw.split(","):
+            name = name.strip()
+            if name and name not in seen:
+                seen.append(name)
+        return seen
+
+    @property
+    def free_providers(self) -> list[str]:
+        """Free tool-capable providers to try after Gemini, in order, that have
+        a key configured."""
+        out: list[str] = []
+        for name in self.free_provider_order.split(","):
+            name = name.strip().lower()
+            if name and name not in out and getattr(self, f"{name}_api_key", ""):
+                out.append(name)
+        return out
 
 
 settings = Settings()

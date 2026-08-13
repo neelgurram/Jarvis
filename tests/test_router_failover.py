@@ -1,0 +1,110 @@
+"""The brain must stay smart when Gemini's free quota runs out.
+
+Gemini's free tier is metered per model per day. In six days of real logs there
+were 437 quota exhaustions, and the local model served MORE turns than Gemini
+(214 vs 208) — every one of those a turn where the agent's tools were offline
+and answers degraded. These tests pin the failover so that can't regress.
+"""
+import asyncio
+
+import pytest
+
+from server import llm_router
+from server.brains import openai_compat
+from server.config import settings
+
+
+# ----------------------------------------------------------------- helpers
+class _Boom(Exception):
+    """Stand-in for a provider failure."""
+
+
+def _quota_error():
+    return RuntimeError("Gemini HTTP 429: RESOURCE_EXHAUSTED quota exceeded")
+
+
+def _router(monkeypatch, *, gemini_ok, free_ok, providers=("groq",)):
+    """Router with both cloud tiers stubbed; no network, no Ollama."""
+    r = llm_router.Router(budget=None)
+    r._provider_models = {p: ["test-model"] for p in providers}
+    monkeypatch.setattr(settings, "gemini_api_key", "test-key")
+    monkeypatch.setattr(settings, "groq_api_key", "test-key" if providers else "")
+    monkeypatch.setattr(settings, "free_provider_order", ",".join(providers))
+
+    async def fake_gemini(messages, model=None, **kw):
+        if gemini_ok:
+            return "gemini answer", [], {"model": model, "total_tokens": 10, "parts": []}
+        raise _quota_error()
+
+    async def fake_free(messages, model=None, provider="groq", **kw):
+        if free_ok:
+            return ("free answer", [],
+                    {"model": model, "provider": provider, "total_tokens": 7,
+                     "parts": []})
+        raise _quota_error()
+
+    monkeypatch.setattr(llm_router.gemini_client, "generate", fake_gemini)
+    monkeypatch.setattr(openai_compat, "generate", fake_free)
+    # Local tiers must never be reached in these tests; make them loud if they are.
+    async def no_local(*a, **kw):
+        raise AssertionError("fell through to a local model — failover is broken")
+    monkeypatch.setattr(r, "_fast", no_local)
+    monkeypatch.setattr(r, "_try_local_deep", no_local)
+    return r
+
+
+# ------------------------------------------------------------------- tests
+@pytest.mark.parametrize("path", ["fast", "deep"])
+def test_gemini_serves_when_healthy(monkeypatch, path):
+    r = _router(monkeypatch, gemini_ok=True, free_ok=True)
+    text, tier = asyncio.run(r.generate([{"role": "user", "content": "hi"}], path))
+    assert tier == "gemini"
+    assert text == "gemini answer"
+
+
+@pytest.mark.parametrize("path", ["fast", "deep"])
+def test_falls_over_to_free_tier_when_gemini_is_out_of_quota(monkeypatch, path):
+    """THE regression this whole change exists to prevent."""
+    r = _router(monkeypatch, gemini_ok=False, free_ok=True)
+    text, tier = asyncio.run(r.generate([{"role": "user", "content": "hi"}], path))
+    assert tier == "groq", "quota-dead Gemini must fall to a free tier, not local"
+    assert text == "free answer"
+
+
+def test_agent_keeps_its_tools_when_gemini_is_out_of_quota(monkeypatch):
+    """generate_tools used to raise the moment Gemini died, taking all 43 tools
+    with it — that is what made JARVIS 'dumb' for a third of the day."""
+    r = _router(monkeypatch, gemini_ok=False, free_ok=True)
+    text, calls, usage, tier = asyncio.run(
+        r.generate_tools([{"role": "user", "content": "hi"}], tools=[{"type": "function",
+              "function": {"name": "t", "description": "d",
+                           "parameters": {"type": "object", "properties": {}}}}])
+    )
+    assert tier == "groq"
+    assert usage["provider"] == "groq"
+
+
+def test_agent_raises_only_when_every_tool_tier_is_gone(monkeypatch):
+    """It must still refuse honestly rather than fake an action."""
+    r = _router(monkeypatch, gemini_ok=False, free_ok=False)
+    with pytest.raises(Exception):
+        asyncio.run(r.generate_tools([{"role": "user", "content": "hi"}], tools=[]))
+
+
+def test_quota_error_benches_the_model(monkeypatch):
+    r = _router(monkeypatch, gemini_ok=False, free_ok=True)
+    asyncio.run(r.generate([{"role": "user", "content": "hi"}], "fast"))
+    benched = [k for k in r._gemini_benched if k.startswith("groq:")] + \
+              [k for k in r._gemini_benched if ":" not in k]
+    assert r._gemini_benched, "a 429 must bench the model so the next call skips it"
+
+
+def test_no_free_keys_configured_is_a_clean_noop(monkeypatch):
+    """With no keys the tier must vanish silently — old behavior, unchanged."""
+    monkeypatch.setattr(settings, "groq_api_key", "")
+    monkeypatch.setattr(settings, "cerebras_api_key", "")
+    monkeypatch.setattr(settings, "openrouter_api_key", "")
+    assert settings.free_providers == []
+    r = llm_router.Router(budget=None)
+    with pytest.raises(Exception):
+        asyncio.run(r._free_call([{"role": "user", "content": "hi"}], "fast"))
