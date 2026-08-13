@@ -190,17 +190,27 @@ async function speakRemote(rawText) {
 
 function stopAll() { stop(); stopRemote(); }
 
-// Audio follows the device you're actually using. A remote device mutes the
-// host speaker (so sound plays on the iPad, not the PC); the host's own client
-// un-mutes when its window is focused again. Whichever you last looked at wins.
+// Audio follows the device you're actually using. While a remote device is
+// foregrounded it plays JARVIS itself and sends a short "audio_claim" heartbeat
+// so the PC stays quiet. The moment the iPad sleeps or you switch away, the
+// heartbeat stops and the PC automatically speaks again within a few seconds —
+// no sticky state, so the PC is never left silent by accident.
 if (REMOTE) {
-  const muteHost = () => JBus.send("voice.command", { action: "mute_speaker" });
-  JBus.on("voice.mode", muteHost);
-  JBus.on("_link", (d) => { if (d?.up) setTimeout(muteHost, 500); });
-} else {
-  const unmuteHost = () => JBus.send("voice.command", { action: "unmute_speaker" });
-  JBus.on("_link", (d) => { if (d?.up) setTimeout(unmuteHost, 500); });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) unmuteHost(); });
+  let beat = 0;
+  const claim = () => JBus.send("voice.command", { action: "audio_claim" });
+  const startBeat = () => {
+    claim();
+    if (!beat) beat = setInterval(claim, 4000);
+  };
+  const stopBeat = () => {
+    if (beat) { clearInterval(beat); beat = 0; }
+    JBus.send("voice.command", { action: "audio_release" });
+  };
+  document.addEventListener("visibilitychange", () =>
+    document.hidden ? stopBeat() : startBeat());
+  window.addEventListener("pagehide", stopBeat);
+  JBus.on("_link", (d) => { if (d?.up && !document.hidden) startBeat(); });
+  if (!document.hidden) startBeat();
 }
 
 function maybeSpeak(d) {

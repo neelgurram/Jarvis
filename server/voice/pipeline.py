@@ -45,6 +45,11 @@ _END_CONVO_RE = re.compile(r"\bthat('?s| is| will be) all\b|\bwe'?re done\b", re
 
 
 class VoicePipeline:
+    # How long a remote device's audio claim stays valid without a refresh. The
+    # device re-sends "audio_claim" well within this while foregrounded (~4s), so
+    # when it sleeps or backgrounds the host resumes speaking within a few seconds.
+    _REMOTE_CLAIM_TTL = 8.0
+
     def __init__(self, bus, settings, resource_monitor=None) -> None:
         self._bus = bus
         self._settings = settings
@@ -64,10 +69,12 @@ class VoicePipeline:
         # Standby (master plan 4.1 Idle Core): models unloaded, ears warm.
         self._standby = False
         self._tts_ok = False
-        # When a remote client (iPad/phone) takes over audio, it plays the reply
-        # itself via /api/tts and mutes the host speaker so sound doesn't come
-        # out of the PC. Toggled by voice.command {action: mute_speaker/unmute_speaker}.
-        self._speak_muted = False
+        # Audio ownership: while a remote device (iPad/phone) is actively in use
+        # it plays JARVIS's voice itself (via /api/tts) and sends a short-lived
+        # "audio_claim" heartbeat. The host speaker stays quiet only while that
+        # claim is fresh, then automatically speaks again — self-healing, so a
+        # backgrounded iPad never leaves the PC permanently muted.
+        self._remote_claim_until = 0.0
         self._last_activity = time.monotonic()
         self._last_lock_prompt = 0.0
         self._speaker_lock = threading.Lock()
@@ -262,12 +269,16 @@ class VoicePipeline:
         if sp:
             sp.speak(text, final=final)
 
+    def _host_speaks(self) -> bool:
+        # The host speaker plays unless a remote device holds a fresh audio claim.
+        return self._tts_ok and time.monotonic() >= self._remote_claim_until
+
     async def _on_ack(self, topic, data) -> None:
-        if self._tts_ok and not self._speak_muted and (data or {}).get("speak"):
+        if self._host_speaks() and (data or {}).get("speak"):
             await self._speak(data.get("text", ""), final=False)
 
     async def _on_reply(self, topic, data) -> None:
-        if self._tts_ok and not self._speak_muted and (data or {}).get("speak"):
+        if self._host_speaks() and (data or {}).get("speak"):
             await self._speak(data.get("text", ""), final=True)
 
     async def _on_interrupt(self, topic, data) -> None:
@@ -280,14 +291,23 @@ class VoicePipeline:
             self._enter_sleep()
         elif action == "wake":
             self._exit_sleep()
-        elif action == "mute_speaker":
-            # A remote device claimed the audio — go quiet on the PC and stop
-            # any reply already mid-playback.
-            self._speak_muted = True
-            if self._speaker:
-                self._speaker.stop()
-        elif action == "unmute_speaker":
-            self._speak_muted = False
+        elif action == "audio_claim":
+            # A remote device is actively in use — it plays the voice itself.
+            # Hold for a few seconds; the device re-sends this while foregrounded.
+            was_clear = time.monotonic() >= self._remote_claim_until
+            self._remote_claim_until = time.monotonic() + self._REMOTE_CLAIM_TTL
+            if was_clear and self._speaker:
+                self._speaker.stop()  # cut any reply already mid-playback on the PC
+        elif action == "audio_release":
+            self._remote_claim_until = 0.0
+        elif action in ("mute_speaker", "unmute_speaker"):
+            # Back-compat aliases (older clients): treat as a claim/release.
+            if action == "mute_speaker":
+                self._remote_claim_until = time.monotonic() + self._REMOTE_CLAIM_TTL
+                if self._speaker:
+                    self._speaker.stop()
+            else:
+                self._remote_claim_until = 0.0
 
     def _enter_sleep(self) -> None:
         if self._sleeping:
