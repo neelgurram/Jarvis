@@ -133,6 +133,7 @@ let spin = true;
 let frozen = false;
 let hovered = null;
 let selected = null;
+let highlighted = [];      // group-highlight set (dim-the-rest, boost these)
 let focusState = null;     // { scale, spin } captured at focus time, restored on unfocus
 let modelsReady = loadAllModels();
 
@@ -169,7 +170,7 @@ function snapModelRot() {
 }
 
 /* ---------- load / close ---------- */
-async function load(id) {
+async function load(id, opts = {}) {
   await modelsReady;
   const def = MODELS.get(id);
   if (!def) {
@@ -177,7 +178,7 @@ async function load(id) {
     return;
   }
   clearModel();
-  const built = def.build();
+  const built = def.build(opts);
   current = { id, name: def.name, group: built.group, animate: built.animate };
   mount.add(built.group);
   exploder.prepare(built.group);
@@ -209,6 +210,7 @@ function clearModel() {
   snapModelRot();
   labels.clearSelection();
   hovered = selected = null;
+  highlighted = []; // materials are disposed below; just drop the refs
   if (current) {
     mount.remove(current.group);
     current.group.traverse((o) => {
@@ -325,7 +327,8 @@ function collapsePartCmd(d) {
 JBus.on("hologram.load", (d) => {
   if (d?.object) {
     window.Panels?.open("hologram");
-    load(d.object);
+    load(d.object, { element: d.element });
+    hintHandControl();
   }
 });
 JBus.on("hologram.explode", () => { setExplode(1); syncPanel(); });
@@ -380,6 +383,36 @@ function findPart(query) {
     if (score > bestScore) { bestScore = score; best = mesh; }
   }
   return best;
+}
+
+const singular = (w) => (w.length > 4 && w.endsWith("s") ? w.slice(0, -1) : w);
+
+/** ALL parts a query names — matched by group tag, name, or id. Splits a
+ *  compound query ("protons and electrons") and unions the matches, so a
+ *  single request can light up a whole class of parts at once. */
+function findParts(query) {
+  const q = (query || "").toLowerCase().trim();
+  if (!current || !q) return [];
+  const terms = q.split(/\s*(?:,|&|\band\b|\bplus\b)\s*/).map((s) => s.trim()).filter(Boolean);
+  const out = new Set();
+  for (const term of terms.length ? terms : [q]) {
+    const ts = singular(term);
+    const words = term.split(/\s+/).filter(Boolean);
+    for (const mesh of partMeshes()) {
+      const part = mesh.userData.part;
+      const name = (part.name || "").toLowerCase();
+      const id = (part.id || "").toLowerCase();
+      const tags = (part.group || "").toLowerCase().split(/\s+/).filter(Boolean);
+      let hit = false;
+      if (tags.includes(term) || tags.some((t) => singular(t) === ts)) hit = true;
+      else if (name === term || id === term) hit = true;
+      else if (name.includes(term) || term.includes(name)) hit = true;
+      else if (words.some((w) => w.length > 2 &&
+        (name.includes(w) || tags.some((t) => singular(t) === singular(w))))) hit = true;
+      if (hit) out.add(mesh);
+    }
+  }
+  return [...out];
 }
 
 /* ---------- position lexicon (GLB models with junky mesh names) ----------
@@ -468,11 +501,48 @@ function selectPart(mesh) {
   if (mesh) setBoost(mesh, 1);
 }
 
+function clearHighlight() {
+  if (!highlighted.length) return;
+  for (const m of highlighted) setBoost(m, 0);
+  highlighted = [];
+  if (rig.active) rig.unfocus(); // lift the "dim the rest" veil
+}
+
+/** "Show me the protons and electrons" — light up EVERY matching part, dim the
+ *  rest so they pop, and open a callout on a representative. Falls back to a
+ *  single select when the query names just one part. */
 function highlightByName(query) {
   if (!current || !query) return;
-  const best = resolvePart(query);
-  if (best) selectPart(best);
-  else toastNoPart(query);
+  let meshes = findParts(query);
+  if (!meshes.length) {
+    // GLB models with junk mesh names: fall back to the spatial lexicon (one part).
+    const one = findPartByPosition(query);
+    if (!one) { toastNoPart(query); return; }
+    meshes = [one];
+  }
+  clearHighlight();
+  if (meshes.length === 1) { selectPart(meshes[0]); return; }
+  if (selected) { setBoost(selected, 0); selected = null; }
+  rig.isolate(new Set(meshes), current.group); // dim everything else
+  for (const m of meshes) setBoost(m, 1);
+  highlighted = meshes;
+  labels.select(meshes[0]);
+  window.toast?.("info", `Highlighting ${meshes.length} parts.`);
+}
+
+/* ---------- hand control discoverability ---------- */
+let handHintShown = false;
+function hintHandControl() {
+  if (handHintShown) return;
+  handHintShown = true;
+  // Don't auto-start the webcam (privacy + browsers block camera without a
+  // gesture); make it one obvious step instead. "use my hands" (voice) or the
+  // G key / GESTURES button turns on hand tracking to sculpt what's on screen.
+  if (window.Gestures?.active) return;
+  setTimeout(() => {
+    if (!window.Gestures?.active)
+      window.toast?.("info", 'Say "use my hands" or press G to control this with hand tracking.');
+  }, 900);
 }
 
 /* ---------- render mode (Phase 27: realistic <-> schematic) ---------- */
@@ -502,6 +572,7 @@ function focusByName(query) {
 
 function focusPart(mesh) {
   if (!current || !mesh) return;
+  clearHighlight(); // a single-part focus supersedes any group highlight
   if (!focusState) focusState = { scale: scaleSpring.target, spin };
   spin = false; // hold the model steady while we push in
   scaleSpring.target = THREE.MathUtils.clamp(focusState.scale * 1.8, 0.45, 2.4);
@@ -524,6 +595,7 @@ function focusPart(mesh) {
 }
 
 function unfocusView() {
+  if (highlighted.length) { clearHighlight(); syncPanel(); return; }
   focusScaleSpring.target = 1; // focused part shrinks back to its base size
   if (rig.active) {
     rig.unfocus();
@@ -742,6 +814,7 @@ function pickAt(clientX, clientY, isSelect) {
   if (!current) return;
   const mesh = pickPart(clientX, clientY)?.mesh || null;
   if (isSelect) {
+    if (mesh) clearHighlight(); // a deliberate pick drops the group highlight
     selectPart(mesh);
   } else {
     if (hovered && hovered !== selected) {

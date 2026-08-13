@@ -34,6 +34,16 @@ agent = None  # server.agent.Agent — the tool-using brain behind the fall-thro
 # parts: [...]}) — the parts list feeds the LLM edit translator.
 _holo = {"object": None, "parts": []}
 
+# Elements the parametric atom model can build (mirrors client atom.js). A
+# request like "hydrogen atom" builds the real Bohr atom (protons/neutrons/
+# electrons you can then reveal), not an H2 molecule.
+ELEMENT_NAMES = frozenset({
+    "hydrogen", "helium", "lithium", "beryllium", "boron", "carbon", "nitrogen",
+    "oxygen", "fluorine", "neon", "sodium", "magnesium", "aluminum", "aluminium",
+    "silicon", "phosphorus", "sulfur", "sulphur", "chlorine", "argon",
+    "potassium", "calcium",
+})
+
 # COMPOUND REQUESTS GO STRAIGHT TO THE AGENT. Every regex fast-path below can
 # only ever claim ONE intent, so "make me X and then test if it holds me" used to
 # be answered by the recipe engine alone — the second half silently vanished.
@@ -156,6 +166,26 @@ async def on_chat_user(topic: str, data) -> None:
         )
         return
 
+    # Hand tracking on/off by voice — the webcam gesture control that lets you
+    # sculpt a hologram with your hands. "use my hands", "enable hand tracking",
+    # "let me control it with my hands", "turn off gesture control".
+    if re.search(
+        r"\b(?:use my hands|let me use my hands|hand tracking|hand control|"
+        r"gesture (?:control|mode|tracking)|control (?:it|this) with my hands|"
+        r"edit (?:it|this) with my hands|(?:enable|turn on|start) (?:hand|gesture))\b",
+        text, re.I,
+    ):
+        off = bool(re.search(r"\b(off|disable|stop|turn off|no more|quit)\b", text, re.I))
+        await bus.publish("gesture.toggle", {"on": not off})
+        reply = ("Hand tracking off, sir." if off else
+                 "Hand tracking on, sir — pinch and drag to rotate, spread two "
+                 "hands to scale, open your palm to explode it, point to select.")
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "system"})
+        return
+
     intent = classify(text)
 
     # Natural-language hologram editing (Phase 26): a projection is live, the
@@ -261,6 +291,28 @@ async def on_chat_user(topic: str, data) -> None:
             await bus.publish("simulate.request", {"query": text, "session": session})
             if memory:
                 memory.add_message("user", text, session)
+            return
+
+        # Single-element ATOM -> the drill-able Bohr model (real protons /
+        # neutrons / electrons to reveal), NOT molsim, which would draw an H2
+        # molecule with nothing subatomic inside. "hydrogen atom", "carbon
+        # atom", or a bare "atom" (defaults to carbon) all land here.
+        atom_word = re.search(r"\batom(s|ic)?\b", text, re.I)
+        elem = next((c for c in cand if c.lower() in ELEMENT_NAMES), "")
+        if atom_word and (elem or not cand):
+            await bus.publish(
+                "hologram.load",
+                {"object": "atom", "element": elem, "source": "voice"},
+            )
+            what = f"a {elem} atom" if elem else "an atom"
+            reply = (f'Projecting {what}, sir. Say "show the protons and '
+                     'electrons" and I\'ll break it down for you.')
+            if memory:
+                memory.add_message("user", text, session)
+                memory.add_message("assistant", reply, session)
+            await bus.publish(
+                "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
+            )
             return
 
         if is_chem_phrasing:

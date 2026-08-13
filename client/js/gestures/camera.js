@@ -328,9 +328,16 @@ addEventListener("keydown", (e) => {
   toggle();
 });
 
-// Voice/server route (allowed inbound pattern "gesture.key" lights the trainer;
-// ui.* handles panels) — local convenience event to switch tracking on/off.
-JBus.on("gesture.toggle", () => toggle());
+// Voice/server route — JARVIS turns hand tracking on/off when asked ("use my
+// hands"). A boolean `on` is deterministic; a bare event just flips it.
+JBus.on("gesture.toggle", (d) => {
+  if (d && typeof d.on === "boolean") {
+    if (d.on && !state.active) enable();
+    else if (!d.on && state.active) disable();
+  } else {
+    toggle();
+  }
+});
 
 export const Gestures = {
   enable,

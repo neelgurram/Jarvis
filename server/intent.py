@@ -13,24 +13,46 @@ from dataclasses import dataclass, field
 # Objects the hologram viewer can build procedurally (client-side library).
 OBJECT_LIBRARY = {
     "ironman": ["iron man", "ironman", "the suit", "mark seven", "mark 7",
-                "iron man suit", "the armor", "armour",
+                "iron man suit", "iron man armor", "the armor", "armour",
+                "suit of armor", "the mark",
                 # common Whisper mishearings
                 "ornman", "orman suit", "iron men", "irun man", "arman suit"],
-    "pc": ["pc", "computer", "desktop", "how a pc works"],
-    "gpu": ["gpu", "graphics card", "video card"],
-    "cpu": ["cpu", "processor"],
-    "engine": ["engine", "combustion", "piston"],
-    "rocket": ["rocket", "spacecraft", "launch vehicle"],
-    "solar_system": ["solar system", "planets", "orbit"],
-    "heart": ["heart", "cardiac"],
-    "brain": ["brain", "neural", "neuron"],
+    "pc": ["pc", "computer", "desktop", "desktop pc", "how a pc works", "tower"],
+    "gpu": ["gpu", "graphics card", "video card", "graphics processor", "graphics"],
+    "cpu": ["cpu", "processor", "chip", "microchip", "microprocessor"],
+    "engine": ["engine", "combustion", "piston", "motor", "v8", "car engine"],
+    "rocket": ["rocket", "spacecraft", "launch vehicle", "spaceship",
+               "space ship", "missile", "booster"],
+    "solar_system": ["solar system", "planets", "orbit", "the sun and planets",
+                     "sun and planets", "planetary system"],
+    "heart": ["heart", "cardiac", "human heart"],
+    "brain": ["brain", "neural", "neuron", "human brain", "the mind"],
     "molecule": ["molecule", "water molecule", "h2o", "chemistry"],
-    "dna": ["dna", "double helix", "genome"],
-    "atom": ["atom", "electron", "nucleus"],
-    "drone": ["drone", "quadcopter"],
-    "arc_reactor": ["arc reactor"],
-    "turbine": ["turbine", "jet engine", "turbofan"],
+    "dna": ["dna", "double helix", "genome", "chromosome", "dna helix"],
+    "atom": ["atom", "electron", "nucleus", "proton", "neutron", "subatomic"],
+    "drone": ["drone", "quadcopter", "uav", "quadrotor"],
+    "arc_reactor": ["arc reactor", "reactor", "power core"],
+    "turbine": ["turbine", "jet engine", "turbofan", "turbojet", "jet turbine", "fan blade"],
 }
+
+
+def resolve_library_object(name: str) -> str | None:
+    """Best library model id for an arbitrary object name, or None if we simply
+    don't have a model for it. Exact id/alias first, then substring — kept
+    conservative so junk never silently maps to the wrong model."""
+    q = (name or "").lower().strip().rstrip(".!?")
+    if not q:
+        return None
+    if q in OBJECT_LIBRARY:
+        return q
+    for oid, aliases in OBJECT_LIBRARY.items():
+        if q == oid or q in aliases:
+            return oid
+    # substring pass: a request that CONTAINS an alias ("a big red rocket")
+    for oid, aliases in OBJECT_LIBRARY.items():
+        if any(f" {a} " in f" {q} " for a in aliases if len(a) > 2):
+            return oid
+    return None
 
 MODULE_KEYWORDS = {
     "hologram": ["hologram", "3d", "show me", "model of", "in 3d", "explode"],

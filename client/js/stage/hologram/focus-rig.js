@@ -45,6 +45,7 @@ export class FocusRig {
 
     this.offset = new SpringVec3(0, 0, 0, 55, 13); // mount glide
     this.focusMesh = null;
+    this.isolated = false; // group highlight active (dim all but a KEEP set)
     this.pinned = false; // true once the focused part is dragged elsewhere
 
     this.drags = new Map(); // mesh -> { entry, spring: SpringVec3 }
@@ -59,21 +60,33 @@ export class FocusRig {
     this.dimmedParts = new Set(); // top-level part meshes currently dimmed
   }
 
-  get active() { return !!this.focusMesh; }
+  get active() { return !!this.focusMesh || this.isolated; }
 
   /* ---------- focus / dim ---------- */
 
   focus(mesh, group) {
     if (!mesh || !group) return;
-    if (this.focusMesh) this._undim(); // re-focus: restore before re-snapshot
+    if (this.active) this._undim(); // re-focus: restore before re-snapshot
     this.focusMesh = mesh;
+    this.isolated = false;
     this.pinned = false;
-    this._dim(mesh, group);
+    this._dim(new Set([mesh]), group);
+  }
+
+  /** Group highlight: dim every part NOT in keepSet (no camera glide). */
+  isolate(keepSet, group) {
+    if (!keepSet || !group) return;
+    if (this.active) this._undim();
+    this.focusMesh = null;
+    this.isolated = true;
+    this.pinned = false;
+    this._dim(keepSet, group);
   }
 
   unfocus() {
     this._undim();
     this.focusMesh = null;
+    this.isolated = false;
     this.pinned = false; // offset springs back to 0 in update()
   }
 
@@ -92,9 +105,9 @@ export class FocusRig {
     });
   }
 
-  _dim(keepMesh, group) {
+  _dim(keepMeshes, group) {
     const keep = new Set();
-    keepMesh.traverse((o) => keep.add(o));
+    for (const km of keepMeshes) km.traverse((o) => keep.add(o));
     group.traverse((o) => {
       if (keep.has(o)) return;
       if (o.isMesh && o.userData?.part) this.dimmedParts.add(o);
@@ -278,6 +291,7 @@ export class FocusRig {
   reset() {
     this._undim();
     this.focusMesh = null;
+    this.isolated = false;
     this.pinned = false;
     this.drags.clear();
     this.draggingMesh = null;

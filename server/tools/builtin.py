@@ -31,11 +31,31 @@ def wire(bus) -> None:
         return {"opened": panel}
 
     async def hologram_load(args: dict):
+        from ..intent import OBJECT_LIBRARY, resolve_library_object
+
         obj = str((args or {}).get("object", "")).strip()
         if not obj:
             return {"loaded": None}
-        await bus.publish("hologram.load", {"object": obj, "source": "tool"})
-        return {"loaded": obj}
+        rid = resolve_library_object(obj)
+        if not rid:
+            # Be honest: we have no model for this. Let the brain offer the
+            # closest real option or ask the user for detail — never pretend
+            # a projection appeared.
+            return {
+                "loaded": None,
+                "error": f"No 3D model for '{obj}'.",
+                "available": sorted(OBJECT_LIBRARY.keys()),
+                "hint": ("Tell the user you don't have that exact model, name "
+                         "the closest one you DO have, or ask what detail they "
+                         "want. For any real chemical or element, call "
+                         "show_molecule instead."),
+            }
+        payload = {"object": rid, "source": "tool"}
+        elem = str((args or {}).get("element", "")).strip()
+        if rid == "atom" and elem:
+            payload["element"] = elem
+        await bus.publish("hologram.load", payload)
+        return {"loaded": rid}
 
     async def whiteboard_draw(args: dict):
         ops = (args or {}).get("ops", [])
@@ -111,10 +131,22 @@ def wire(bus) -> None:
     )
     register(
         "hologram_load",
-        "Load a 3D object into the holographic viewer.",
+        "Project a 3D hologram. Available models: ironman, pc, gpu, cpu, engine, "
+        "rocket, solar_system, heart, brain, molecule, dna, atom, drone, "
+        "arc_reactor, turbine (synonyms like 'spaceship'->rocket resolve "
+        "automatically). For an ATOM, pass element (e.g. 'hydrogen','carbon') to "
+        "build the real protons/neutrons/electrons. For any OTHER real chemical, "
+        "use show_molecule. If the object isn't available the tool returns an "
+        "error + the available list — relay that honestly, never fake a projection.",
         {
             "type": "object",
-            "properties": {"object": {"type": "string"}},
+            "properties": {
+                "object": {"type": "string"},
+                "element": {
+                    "type": "string",
+                    "description": "Element name when object='atom', e.g. 'hydrogen'.",
+                },
+            },
             "required": ["object"],
         },
         hologram_load,

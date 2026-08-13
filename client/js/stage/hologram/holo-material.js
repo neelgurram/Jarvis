@@ -198,6 +198,9 @@ export function part(geometry, opts = {}) {
     id: opts.id || opts.name || "part",
     name: opts.name || "Component",
     blurb: opts.blurb || "",
+    // Space-separated group tags (plural), e.g. "protons nucleus" — lets a
+    // single request ("show the protons") light up every matching part at once.
+    group: opts.group || "",
     dir: opts.dir || null,
   };
   return mesh;

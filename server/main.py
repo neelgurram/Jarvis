@@ -62,7 +62,7 @@ CLIENT_FWD_PATTERNS = (
     "chat.*", "ui.*", "confirm.request", "hologram.*", "molsim.*", "whiteboard.*",
     "telemetry.update", "budget.*", "smarthome.*", "lab.*", "tutor.*",
     "style.*", "research.*", "simulation.*", "sim.*", "scenario.*", "design.*", "code.*", "rnd.*",
-    "toast", "gesture.key", "memory.state", "agent.*", "edit.*",
+    "toast", "gesture.key", "gesture.toggle", "memory.state", "agent.*", "edit.*",
     "voice.*", "screen.*",
 )
 
