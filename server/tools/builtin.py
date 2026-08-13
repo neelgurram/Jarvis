@@ -38,17 +38,30 @@ def wire(bus) -> None:
             return {"loaded": None}
         rid = resolve_library_object(obj)
         if not rid:
-            # Be honest: we have no model for this. Let the brain offer the
-            # closest real option or ask the user for detail — never pretend
-            # a projection appeared.
+            # Not in the hand-built library — BUILD one instead of refusing.
+            # The renderer takes an arbitrary parts spec, so the only thing that
+            # was ever missing is the spec itself.
+            from .. import wiring
+            from ..holo_gen import project
+
+            spec = await project(obj, wiring.router,
+                                 str((args or {}).get("detail", "")))
+            if spec:
+                return {
+                    "loaded": obj,
+                    "generated": True,
+                    "parts": [p.get("name") for p in spec.get("parts", [])],
+                    "hint": ("Projected a generated model. Say so plainly — it "
+                             "is built from primitives, not a scanned replica."),
+                }
+            # Generation failed: stay honest, never fake a projection.
             return {
                 "loaded": None,
-                "error": f"No 3D model for '{obj}'.",
+                "error": f"Could not build a model of '{obj}'.",
                 "available": sorted(OBJECT_LIBRARY.keys()),
-                "hint": ("Tell the user you don't have that exact model, name "
-                         "the closest one you DO have, or ask what detail they "
-                         "want. For any real chemical or element, call "
-                         "show_molecule instead."),
+                "hint": ("Tell the user you couldn't build that one, name the "
+                         "closest model you DO have, or ask for more detail. "
+                         "For a real chemical or element use show_molecule."),
             }
         payload = {"object": rid, "source": "tool"}
         elem = str((args or {}).get("element", "")).strip()
@@ -131,13 +144,16 @@ def wire(bus) -> None:
     )
     register(
         "hologram_load",
-        "Project a 3D hologram. Available models: ironman, pc, gpu, cpu, engine, "
-        "rocket, solar_system, heart, brain, molecule, dna, atom, drone, "
-        "arc_reactor, turbine (synonyms like 'spaceship'->rocket resolve "
-        "automatically). For an ATOM, pass element (e.g. 'hydrogen','carbon') to "
-        "build the real protons/neutrons/electrons. For any OTHER real chemical, "
-        "use show_molecule. If the object isn't available the tool returns an "
-        "error + the available list — relay that honestly, never fake a projection.",
+        "Project a 3D hologram of ANY object. Hand-built models exist for "
+        "ironman, pc, gpu, cpu, engine, rocket, solar_system, heart, brain, "
+        "molecule, dna, atom, drone, arc_reactor, turbine (synonyms like "
+        "'spaceship'->rocket resolve automatically); ANYTHING ELSE is generated "
+        "on the spot from primitives, so 'a sword', 'a lighthouse' or 'a "
+        "skateboard' all work — just call it. For an ATOM pass element (e.g. "
+        "'hydrogen') to build the real protons/neutrons/electrons; for any other "
+        "real chemical use show_molecule. Pass `detail` when the user specified "
+        "something particular. If it returns an error, relay that honestly — "
+        "never claim a projection appeared.",
         {
             "type": "object",
             "properties": {
@@ -145,6 +161,11 @@ def wire(bus) -> None:
                 "element": {
                     "type": "string",
                     "description": "Element name when object='atom', e.g. 'hydrogen'.",
+                },
+                "detail": {
+                    "type": "string",
+                    "description": "Any specifics the user asked for (style, "
+                                   "colour, configuration).",
                 },
             },
             "required": ["object"],

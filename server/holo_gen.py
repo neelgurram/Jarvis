@@ -1,0 +1,95 @@
+"""Project ANY object as a hologram — removes the 15-model ceiling.
+
+The viewer shipped with a frozen library (ironman, pc, gpu, cpu, engine, rocket,
+solar_system, heart, brain, molecule, dna, atom, drone, arc_reactor, turbine).
+Anything else got an honest refusal, so "show me a sword" or "show me a
+lighthouse" simply could not be answered.
+
+Nothing new has to be rendered to fix that. ``design.js`` already draws an
+arbitrary parts spec — selectable, labelled, explodable — it was just wired
+only to the engineering design engine. This module reuses that renderer (and
+``design.validate_spec``, which never raises) with a VISUAL brief instead of a
+printable-part brief: recognisable silhouette and proportions first, real named
+components second.
+
+Zero new cost: it runs on the same free brain as everything else, and the
+library still wins for the objects it already draws well.
+"""
+from __future__ import annotations
+
+import logging
+
+from .design import _extract_json, validate_spec
+from .event_bus import bus
+
+log = logging.getLogger("jarvis.holo_gen")
+
+_SYSTEM = (
+    "You are JARVIS's holographic projector. Build a RECOGNISABLE 3D model of "
+    "whatever object the user names, from simple primitives, so it can be "
+    "projected. Reply with STRICT JSON only — no prose, no markdown fences.\n\n"
+    "SCHEMA:\n"
+    '{"name": str, "summary": str,\n'
+    ' "parts": [ {"id": str, "name": str, "function": str,\n'
+    '   "shape": one of ["box","cylinder","cone","sphere","torus","tube","capsule"],\n'
+    '   "size": number[]  (box:[x,y,z]; cylinder/cone/capsule:[r,h];\n'
+    '                       sphere:[r]; torus:[majorR,minorR]; tube:[rOuter,rInner,h]),\n'
+    '   "pos": [x,y,z], "rot": [x,y,z] (degrees), "color": "#rrggbb",\n'
+    '   "group": str } ] }\n\n'
+    "RULES:\n"
+    "- The SILHOUETTE matters most: someone must recognise the object instantly. "
+    "Get overall proportions right before adding detail.\n"
+    "- Units are CENTIMETERS, origin at the model centre, +Y is up. Keep the "
+    "whole model inside roughly a 20 cm envelope; scale real objects to fit "
+    "(a lighthouse and a pencil both end up ~20 cm).\n"
+    "- Use 6-14 parts. Every part needs a real NAME and a one-line FUNCTION — "
+    "these are shown to the user when they select it, so they must be true and "
+    "specific ('Blade: the cutting edge', not 'Part 3').\n"
+    "- `group` tags parts that belong together in the PLURAL ('blades', "
+    "'legs', 'windows') so a whole class can be highlighted at once.\n"
+    "- Position parts so they actually connect. Nothing floating detached.\n"
+    "- Colour parts plausibly; vary them so the form reads clearly.\n"
+    "Return ONLY the JSON object."
+)
+
+
+async def project(obj: str, router, extra: str = "") -> dict | None:
+    """Generate and project a hologram of `obj`. Returns the spec, or None.
+
+    Never raises: a failure here must degrade to an honest "I can't", never a
+    fake projection.
+    """
+    name = (obj or "").strip()
+    if not name or router is None:
+        return None
+
+    brief = f"Project a hologram of: {name}"
+    if extra:
+        brief += f"\nExtra detail from the user: {extra.strip()[:300]}"
+
+    try:
+        text, _tier = await router.generate(
+            [{"role": "system", "content": _SYSTEM},
+             {"role": "user", "content": brief}],
+            path="deep",
+        )
+    except Exception:
+        log.exception("holo_gen: generation failed for %r", name)
+        return None
+
+    raw = _extract_json(text)
+    if raw is None:
+        log.warning("holo_gen: no JSON in model reply for %r", name)
+        return None
+
+    spec = validate_spec(raw)  # never raises; drops/clamps anything malformed
+    if not spec or not spec.get("parts"):
+        log.warning("holo_gen: spec for %r had no usable parts", name)
+        return None
+
+    # Reuse the design renderer — selectable parts, explode, callouts, STL.
+    await bus.publish("ui.open", {"panel": "hologram", "context": name})
+    await bus.publish("design.model", {"spec": spec})
+    log.info("holo_gen: projected %r with %d parts", spec.get("name"),
+             len(spec["parts"]))
+    return spec

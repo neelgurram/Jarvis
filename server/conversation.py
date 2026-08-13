@@ -275,9 +275,14 @@ async def on_chat_user(topic: str, data) -> None:
     mol_m = re.search(
         r"\b(?:show|pull up|project|display|bring up|generate|make|create|"
         r"render|build|give me)\b(?:\s+me)?\s+(?P<items>.+)", text, re.I)
+    # CHEMISTRY words only. "hologram", "3d" and "structure" used to live here
+    # too, which meant "show me a hologram of a sword" was read as a CHEMICAL
+    # request: it went to PubChem, found no compound called sword, and answered
+    # "I couldn't build a structure for that, sir." Those are projection words,
+    # not chemistry words — a real chemical still matches by NAME below.
     is_chem_phrasing = re.search(
-        r"\b(hologram|3d|three[- ]d|atomic|molecular|chemical|structure|"
-        r"molecule|compound|composition|element)\b", text, re.I)
+        r"\b(atomic|molecular|chemical|molecule|compound|composition|element)\b",
+        text, re.I)
     if mol_m and intent.hologram_object in (None, "atom", "molecule"):
         target = _clean_chem_target(mol_m.group("items"))
         cand = [_strip_chem_suffix(c) for c in _split_items(target)]
@@ -352,8 +357,25 @@ async def on_chat_user(topic: str, data) -> None:
         )
         if m:
             wanted = m.group(1).strip().rstrip(".?!")
+            # Not in the hand-built library — BUILD it rather than refuse.
+            try:
+                from .holo_gen import project
+
+                spec = await project(wanted, router)
+            except Exception:
+                log.exception("hologram generation failed")
+                spec = None
+            if spec:
+                reply = f"Projecting {spec.get('name', wanted)}, sir."
+                if memory:
+                    memory.add_message("user", text, session)
+                    memory.add_message("assistant", reply, session)
+                await bus.publish(
+                    "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
+                )
+                return
             reply = (
-                f"I don't have a {wanted} schematic in the library yet, sir. "
+                f"I wasn't able to build a {wanted} just now, sir. "
                 "I can project the Iron Man suit, a PC, graphics card, "
                 "processor, engine, rocket, the solar system, a heart, brain, "
                 "DNA, a caffeine molecule, an atom, a drone, the arc reactor, "

@@ -122,6 +122,21 @@ def test_follow_up_targets_the_live_projection():
     assert "proton" in cmd["query"] and "electron" in cmd["query"]
 
 
+def test_the_word_hologram_does_not_mean_chemistry():
+    """"show me a hologram of a sword" was read as a CHEMICAL request — it went
+    to PubChem, found no compound called "sword", and answered "I couldn't build
+    a structure for that, sir." "hologram"/"3d" are projection words."""
+    seen = route("show me a hologram of a sword", router=_FakeRouter())
+    assert "molecule.request" not in topics(seen)
+
+
+def test_a_real_chemical_still_reaches_the_molecular_lab():
+    """The fix above must not cost us real chemistry."""
+    seen = route("show me a caffeine molecule", router=_FakeRouter())
+    assert "molecule.request" in topics(seen)
+    assert "caffeine" in first(seen, "molecule.request")["names"]
+
+
 @pytest.mark.parametrize("text,expected", [
     ("explode it", "hologram.explode"),
     ("put it back together", "hologram.reassemble"),
