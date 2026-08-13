@@ -205,6 +205,29 @@ async def status(request: Request):
     return JSONResponse(await wiring.status_snapshot())
 
 
+# Set by run.py once the uvicorn Server instance exists, so /api/quit and the
+# tray icon's "Quit" both have a real handle to ask it to shut down.
+_server_handle: dict = {"server": None}
+
+
+def set_server_handle(server) -> None:
+    _server_handle["server"] = server
+
+
+@app.post("/api/quit")
+async def quit_host(request: Request):
+    """Actually turn JARVIS off (master plan 4.1: closing the client window is
+    NOT the same as quitting — the host is designed to keep listening for other
+    devices and standby wake-word. This is the real off switch)."""
+    if not _pin_ok(request):
+        return JSONResponse({"error": "access code required"}, status_code=401)
+    srv = _server_handle.get("server")
+    if srv is None:
+        return JSONResponse({"ok": False, "error": "no server handle"}, status_code=503)
+    srv.should_exit = True
+    return JSONResponse({"ok": True})
+
+
 @app.get("/api/tts")
 async def tts_endpoint(request: Request, text: str = "", voice: str = ""):
     if not _pin_ok(request):
