@@ -122,6 +122,7 @@ const FEATURES = [
   "./stage/hologram/molecule.js", // Stage 4b: live molsim.show ball-and-stick renderer
   "./stage/sim/scenario.js",   // Stage 4c: watchable physics sim — figure swings, strand holds/snaps
   "./stage/sim/process.js",    // Stage 4d: wet-spinning / creation animation — dope→spinneret→bath→draw→wind
+  "./stage/sim/impact.js",     // Stage 4e: WATCHABLE impact events — punch, collision, fall
   "./stage/hologram/design.js", // Design spec → interactive hologram: parts labeled by function, explode, STL
   "./gestures/camera.js",      // Stage 5
   "./gestures/holo-control.js", // hands drive EVERY renderer, not just the library viewer

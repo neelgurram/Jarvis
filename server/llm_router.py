@@ -96,6 +96,7 @@ class Router:
         # provider's /models endpoint so a stale configured name is dropped
         # instead of burning a request per call to rediscover a 404.
         self._provider_models: dict[str, list[str]] = {}
+        self._local_models: list[str] | None = None  # installed ladder, strongest first
         self.free_calls: int = 0
 
     async def startup(self) -> None:
@@ -209,11 +210,11 @@ class Router:
     ) -> tuple[str, list[dict], dict, str]:
         """One tool-calling turn for the agent loop (server/agent.py).
 
-        Returns (text, tool_calls, usage, tier). Gemini first, then the other
-        FREE tool-capable providers — losing Gemini's daily quota must NOT take
-        the agent's 43 tools offline, which is what used to make JARVIS dumb.
-        Raises RuntimeError only when every tool-capable tier is unreachable, so
-        the agent degrades to a plain completion rather than faking an action.
+        Returns (text, tool_calls, usage, tier). Gemini, then the other FREE
+        tool-capable providers, then LOCAL models — losing a tier must never
+        take the agent's tools offline, which is what made JARVIS dumb. Every
+        rung is tried before giving up; only a total failure raises, so the
+        agent degrades to a plain completion rather than faking an action.
         """
         if settings.gemini_enabled:
             try:
@@ -223,22 +224,47 @@ class Router:
                 self._book_gemini(usage, "agent")
                 return text, calls, usage, "gemini"
             except Exception as exc:
-                if not settings.free_providers:
-                    raise
                 log.warning(
-                    "router: gemini tool call failed (%s) — trying free tiers", exc
+                    "router: gemini tool call failed (%s) — falling through", exc
                 )
-        elif not settings.free_providers:
-            raise RuntimeError("no tool-capable model is configured")
 
-        text, calls, usage = await self._free_call(messages, path, tools=tools)
-        self.free_calls += 1
-        tier = str(usage.get("provider") or "free")
-        log.info(
-            "router: agent served by %s (%s, %d tokens)",
-            tier, usage.get("model"), usage.get("total_tokens") or 0,
-        )
-        return text, calls, usage, tier
+        if settings.free_providers:
+            try:
+                text, calls, usage = await self._free_call(
+                    messages, path, tools=tools)
+                self.free_calls += 1
+                tier = str(usage.get("provider") or "free")
+                log.info(
+                    "router: agent served by %s (%s, %d tokens)",
+                    tier, usage.get("model"), usage.get("total_tokens") or 0,
+                )
+                return text, calls, usage, tier
+            except Exception as exc:
+                log.warning("router: free tool tiers failed (%s) — trying local", exc)
+
+        # LAST RESORT, AND THE POINT OF IT: local tool calling. Every cloud tier
+        # can be down and JARVIS still keeps his HANDS — he can run the
+        # simulation instead of only talking about it. Without this, an offline
+        # host degrades to a chatbot that narrates actions it cannot take.
+        text, calls, usage = await self._local_tool_call(messages, tools)
+        log.info("router: agent served by LOCAL %s (offline-capable)",
+                 usage.get("model"))
+        return text, calls, usage, "local-tools"
+
+    async def _local_tool_call(
+        self, messages: list[dict], tools: list[dict] | None
+    ) -> tuple[str, list[dict], dict]:
+        """Walk the installed local models until one returns a tool turn."""
+        last: Exception | None = None
+        for model in await self._local_ladder():
+            try:
+                return await ollama_client.generate_with_tools(
+                    messages, model=model, tools=tools
+                )
+            except Exception as exc:
+                last = exc
+                log.warning("router: local tools via %s failed (%s)", model, exc)
+        raise last or RuntimeError("no local model can call tools")
 
     # ---- tiers -----------------------------------------------------------
 
@@ -439,6 +465,39 @@ class Router:
             log.exception("router: deep local tier failed, falling through")
             return None
 
+    # Bigger/instruct-tuned models first. Everything installed is a rung, so
+    # adding a model with `ollama pull` strengthens the floor with no code
+    # change — and one bad model can no longer drop JARVIS to the rule-based
+    # brain, because the next rung is tried first.
+    _SIZE_HINTS = (("70b", 70), ("32b", 32), ("27b", 27), ("14b", 14), ("13b", 13),
+                   ("12b", 12), ("9b", 9), ("8b", 8), ("7b", 7), ("4b", 4),
+                   ("3b", 3), ("1b", 1))
+
+    @staticmethod
+    def _rank_local(name: str) -> tuple:
+        low = name.lower()
+        size = next((v for tag, v in Router._SIZE_HINTS if tag in low), 5)
+        instruct = 1 if ("instruct" in low or "-it" in low) else 0
+        # Coder-tuned models are weaker at general reasoning — keep them last.
+        coder = -1 if "coder" in low else 0
+        return (coder, instruct, size)
+
+    async def _local_ladder(self) -> list[str]:
+        """Installed local models, strongest first. Cached per process."""
+        if self._local_models is None:
+            names = await ollama_client.list_models()
+            if names is None:
+                self._local_models = []
+                return [n for n in (self.ollama_model,) if n]
+            preferred = [settings.ollama_deep_model, self.ollama_model]
+            ladder = sorted(set(names), key=Router._rank_local, reverse=True)
+            for p in reversed([p for p in preferred if p and p in names]):
+                ladder.remove(p)
+                ladder.insert(0, p)
+            self._local_models = ladder
+            log.info("router: local ladder = %s", ", ".join(ladder) or "none")
+        return self._local_models
+
     async def _deep_local_check(self) -> bool:
         """Is the deep model installed? Cached; unreachable Ollama re-checks."""
         if self.deep_local_available is None:
@@ -459,16 +518,18 @@ class Router:
             result = await self._try_local_deep(messages)
             if result is not None:
                 return result
-        try:
-            model = self.ollama_model or await ollama_client.detect_model()
-            if model:
-                self.ollama_model = model
-            text = await ollama_client.generate(messages, model=model)
-            log.info("router: served by local model (%s)", model)
-            return text, "local"
-        except Exception:
-            log.info("router: local model unavailable, using offline brain")
-            return self._offline(messages)
+        # Walk EVERY installed model before conceding to the rule-based brain.
+        # One model being missing, corrupt or busy used to end the conversation
+        # at "my local reasoning model appears to be offline".
+        for model in await self._local_ladder():
+            try:
+                text = await ollama_client.generate(messages, model=model)
+                log.info("router: served by local model (%s)", model)
+                return text, "local"
+            except Exception as exc:
+                log.warning("router: local model %s failed (%s)", model, exc)
+        log.info("router: no local model answered, using offline brain")
+        return self._offline(messages)
 
     def _offline(self, messages: list[dict]) -> tuple[str, str]:
         try:

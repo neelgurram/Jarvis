@@ -33,6 +33,7 @@ const SOURCES = [
   () => window.HoloView,
   () => window.DesignView,
   () => window.MolSim,
+  () => window.ImpactView,
   () => window.Scenario,
   () => window.ProcessView,
 ];
@@ -45,6 +46,7 @@ const ACTIVATED_BY = {
   "hologram.load": () => window.HoloView,
   "design.model": () => window.DesignView,
   "molsim.show": () => window.MolSim,
+  "sim.impact": () => window.ImpactView,
   "scenario.result": () => window.Scenario,
   "scenario.run": () => window.Scenario,
   "process.show": () => window.ProcessView,

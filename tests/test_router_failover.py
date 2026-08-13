@@ -84,11 +84,73 @@ def test_agent_keeps_its_tools_when_gemini_is_out_of_quota(monkeypatch):
     assert usage["provider"] == "groq"
 
 
-def test_agent_raises_only_when_every_tool_tier_is_gone(monkeypatch):
+def test_the_agent_keeps_its_tools_locally_when_the_whole_cloud_is_down(monkeypatch):
+    """With no internet at all, JARVIS must still have HANDS. Local models do
+    support Ollama's tools parameter, so he can RUN the simulation instead of
+    only talking about it — that is the difference between degraded and dumb."""
+    r = _router(monkeypatch, gemini_ok=False, free_ok=False)
+
+    async def fake_local(messages, model=None, tools=None, timeout=240.0):
+        return "", [{"id": "c1", "name": "get_time", "args": {}}], {
+            "model": model, "provider": "ollama", "total_tokens": 5, "parts": []}
+
+    monkeypatch.setattr(llm_router.ollama_client, "generate_with_tools", fake_local)
+    monkeypatch.setattr(r, "_local_ladder", lambda: _aslist(["qwen2.5:14b-instruct"]))
+    text, calls, usage, tier = asyncio.run(
+        r.generate_tools([{"role": "user", "content": "hi"}], tools=[]))
+    assert tier == "local-tools" and calls, "offline JARVIS lost his tools"
+
+
+def test_local_tools_are_reached_even_with_no_backup_keys_at_all(monkeypatch):
+    """The bug this pins: generate_tools re-raised the moment Gemini failed if
+    no free provider was configured — written before local tools existed — so
+    a keyless offline host never reached the local tier that was sitting there.
+    """
+    r = _router(monkeypatch, gemini_ok=False, free_ok=False, providers=())
+    monkeypatch.setattr(settings, "free_provider_order", "")
+
+    async def fake_local(messages, model=None, tools=None, timeout=240.0):
+        return "", [{"id": "c1", "name": "simulate_impact", "args": {}}], {
+            "model": model, "provider": "ollama", "total_tokens": 5, "parts": []}
+
+    monkeypatch.setattr(llm_router.ollama_client, "generate_with_tools", fake_local)
+    monkeypatch.setattr(r, "_local_ladder", lambda: _aslist(["qwen2.5:7b-instruct"]))
+    _t, calls, _u, tier = asyncio.run(
+        r.generate_tools([{"role": "user", "content": "hi"}], tools=[]))
+    assert tier == "local-tools" and calls
+
+
+def test_a_failing_local_model_falls_to_the_next_rung(monkeypatch):
+    """One empty/corrupt model must not end the turn — observed live: the 14b
+    returned an empty response and the 7b answered."""
+    r = _router(monkeypatch, gemini_ok=False, free_ok=False, providers=())
+    monkeypatch.setattr(settings, "free_provider_order", "")
+    seen = []
+
+    async def flaky(messages, model=None, tools=None, timeout=240.0):
+        seen.append(model)
+        if model == "big":
+            raise RuntimeError("Ollama returned an empty response.")
+        return "", [{"id": "c1", "name": "get_time", "args": {}}], {
+            "model": model, "provider": "ollama", "total_tokens": 1, "parts": []}
+
+    monkeypatch.setattr(llm_router.ollama_client, "generate_with_tools", flaky)
+    monkeypatch.setattr(r, "_local_ladder", lambda: _aslist(["big", "small"]))
+    _t, calls, usage, tier = asyncio.run(
+        r.generate_tools([{"role": "user", "content": "hi"}], tools=[]))
+    assert seen == ["big", "small"] and usage["model"] == "small" and calls
+
+
+def test_agent_raises_only_when_even_local_tools_are_gone(monkeypatch):
     """It must still refuse honestly rather than fake an action."""
     r = _router(monkeypatch, gemini_ok=False, free_ok=False)
+    monkeypatch.setattr(r, "_local_ladder", lambda: _aslist([]))
     with pytest.raises(Exception):
         asyncio.run(r.generate_tools([{"role": "user", "content": "hi"}], tools=[]))
+
+
+async def _aslist(v):
+    return v
 
 
 def test_quota_error_benches_the_model(monkeypatch):

@@ -26,6 +26,7 @@ RENDERERS = [
     CLIENT / "stage" / "hologram" / "molecule.js",
     CLIENT / "stage" / "sim" / "scenario.js",
     CLIENT / "stage" / "sim" / "process.js",
+    CLIENT / "stage" / "sim" / "impact.js",
 ]
 
 ROUTER = CLIENT / "gestures" / "holo-control.js"
@@ -69,6 +70,17 @@ def test_exactly_one_hologram_gesture_router_exists():
     assert "gestures/holo-control.js" in hits
     pedestal = [h for h in hits if "stage/" in h]
     assert pedestal == [], f"a renderer is still handling gestures itself: {pedestal}"
+
+
+@pytest.mark.parametrize("view", [
+    "HoloView", "DesignView", "MolSim", "ImpactView", "Scenario", "ProcessView",
+])
+def test_every_pedestal_renderer_is_known_to_the_router(view):
+    """A renderer the router has never heard of is invisible to your hands —
+    exactly how the impact simulation shipped uncontrollable the first time."""
+    assert f"window.{view}" in src(ROUTER), (
+        f"{view} can own the pedestal but is not in holo-control.js SOURCES"
+    )
 
 
 def test_router_is_loaded_at_boot():

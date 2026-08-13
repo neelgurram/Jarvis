@@ -136,9 +136,15 @@ def wire(bus) -> None:
             log.exception("impact sim failed")
             return {"ok": False, "error": "impact simulation failed"}
 
+        # A SIMULATION IS VISUAL. This publish is what actually plays the event
+        # on the stage (client/js/stage/sim/impact.js); without it the user gets
+        # a calculation, not a simulation.
         await bus.publish("sim.impact", res)
-        # The agent narrates this one itself — the numbers ARE the answer, so
-        # they are returned rather than announced by an engine.
+        res = dict(res)
+        res["shown_on_screen"] = True
+        res["hint"] = ("The simulation is now PLAYING on the hologram stage. "
+                       "Tell the user to look at it, then give the key numbers "
+                       "and the caveat.")
         return {"ok": True, **res}
 
     async def rnd_mode(args: dict):
@@ -326,14 +332,17 @@ def wire(bus) -> None:
     )
     _register_if_absent(
         "simulate_impact",
-        "Simulate a physical EVENT and get real mechanics back: a punch, kick or "
-        "slap; a collision or car crash; a fall or landing. Returns energy, "
-        "impulse, average and peak force, and deceleration in g, with its "
-        "assumptions stated. USE THIS whenever the user asks to simulate "
-        "something HAPPENING (people fighting, things colliding, someone "
-        "falling) — run_simulation is only for how a MATERIAL is manufactured "
-        "and must not be used for events. Report the numbers and say plainly "
-        "that it is rigid-body mechanics, not an injury or damage model.",
+        "PLAY a physical EVENT on the hologram stage and get its real mechanics "
+        "back: a punch, kick or slap; a collision or car crash; a fall or "
+        "landing. The user SEES the event animate, then hears the result — "
+        "asking for a simulation always means asking to watch something, not "
+        "just to be given figures. Returns energy, impulse, average and peak "
+        "force, and deceleration in g, with its assumptions stated. USE THIS "
+        "whenever the user asks to simulate something HAPPENING (people "
+        "fighting, things colliding, someone falling) — run_simulation is only "
+        "for how a MATERIAL is manufactured and must not be used for events. "
+        "Say it is now playing on the stage, give the key numbers, and state "
+        "plainly that it is rigid-body mechanics, not an injury model.",
         {
             "type": "object",
             "properties": {

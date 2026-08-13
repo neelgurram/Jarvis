@@ -76,6 +76,111 @@ async def list_models() -> list[str] | None:
     return names
 
 
+def _to_ollama_messages(messages: list[dict]) -> list[dict]:
+    """JARVIS/Gemini-shaped history -> Ollama chat messages.
+
+    Assistant turns carry Gemini-style `parts`; any functionCall in them becomes
+    Ollama tool_calls, so a conversation that began on a cloud tier can be
+    continued locally without the agent loop knowing anything changed.
+    """
+    import json as _json
+
+    out: list[dict] = []
+    for msg in messages or []:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        content = msg.get("content")
+        if role == "tool":
+            payload = content if isinstance(content, str) else _json.dumps(
+                content, default=str)
+            out.append({"role": "tool", "content": payload[:8000]})
+            continue
+        if role == "assistant":
+            entry: dict = {"role": "assistant", "content": str(content or "")}
+            calls = []
+            for part in msg.get("parts") or []:
+                fc = part.get("functionCall") if isinstance(part, dict) else None
+                if isinstance(fc, dict) and fc.get("name"):
+                    calls.append({"function": {"name": str(fc["name"]),
+                                               "arguments": fc.get("args") or {}}})
+            if calls:
+                entry["tool_calls"] = calls
+            out.append(entry)
+            continue
+        if content:
+            out.append({"role": "system" if role == "system" else "user",
+                        "content": str(content)})
+    return out
+
+
+async def generate_with_tools(
+    messages: list[dict], model: str, tools: list[dict] | None = None,
+    timeout: float = 240.0,
+) -> tuple[str, list[dict], dict]:
+    """Local tool-calling turn. Returns (text, tool_calls, usage).
+
+    This is what keeps JARVIS's HANDS attached with no internet at all: the
+    installed qwen2.5 / llama3.x models all support Ollama's tools parameter,
+    so an offline host can still run simulations, project holograms and drive
+    the engines instead of only being able to talk about them.
+
+    Emits Gemini-shaped ``usage["parts"]`` like the other clients, so the
+    agent's history replay stays provider-agnostic.
+    """
+    import json as _json
+
+    payload: dict = {
+        "model": model,
+        "messages": _to_ollama_messages(messages),
+        "stream": False,
+    }
+    if tools:
+        payload["tools"] = tools
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            resp = await client.post(f"{settings.ollama_url}/api/chat", json=payload)
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as exc:
+        raise RuntimeError(f"Ollama tool request failed: {exc}") from exc
+
+    message = data.get("message") if isinstance(data, dict) else None
+    message = message if isinstance(message, dict) else {}
+    text = str(message.get("content") or "").strip()
+
+    calls: list[dict] = []
+    parts: list[dict] = []
+    for idx, call in enumerate(message.get("tool_calls") or []):
+        fn = (call or {}).get("function") or {}
+        name = fn.get("name")
+        if not name:
+            continue
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = _json.loads(args or "{}")
+            except Exception:
+                args = {}
+        args = args if isinstance(args, dict) else {}
+        cid = str(call.get("id") or f"call_{idx}")
+        calls.append({"id": cid, "name": str(name), "args": args})
+        parts.append({"functionCall": {"id": cid, "name": str(name), "args": args}})
+
+    if text:
+        parts.insert(0, {"text": text})
+    if not text and not calls:
+        raise RuntimeError("Ollama returned an empty response.")
+
+    p_tok = int(data.get("prompt_eval_count") or 0)
+    o_tok = int(data.get("eval_count") or 0)
+    return text, calls, {
+        "model": model, "provider": "ollama",
+        "prompt_tokens": p_tok, "output_tokens": o_tok,
+        "total_tokens": p_tok + o_tok, "parts": parts,
+    }
+
+
 async def generate(
     messages: list[dict], model: str | None = None, timeout: float = 180.0
 ) -> str:
