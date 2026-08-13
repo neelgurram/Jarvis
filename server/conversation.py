@@ -833,6 +833,47 @@ def _split_items(text: str) -> list[str]:
     return out[:6]
 
 
+async def _publish_memory_state() -> None:
+    if not memory:
+        return
+    try:
+        facts = memory.get_facts()
+    except Exception:
+        log.exception("memory listing failed")
+        return
+    await bus.publish("memory.state", {"facts": facts})
+
+
+async def on_memory_command(topic: str, data) -> None:
+    """Review and forget what JARVIS remembers.
+
+    Necessary because `observe()` once froze one-time requests into PERMANENT
+    instructions ("speak only about CVS, glue, web, fluid") and injected them
+    into every reply. The extraction rule is tightened now, but anything that
+    writes to long-term memory unsupervised needs a way to see and undo it.
+    """
+    if not memory:
+        return
+    action = str((data or {}).get("action", "")).lower()
+    try:
+        if action in ("list", "get"):
+            await _publish_memory_state()
+        elif action == "forget":
+            kind = str((data or {}).get("kind", ""))
+            key = str((data or {}).get("key", ""))
+            if kind and key:
+                memory.forget(kind, key)
+                log.info("memory: forgot %s/%s by request", kind, key)
+                await _publish_memory_state()
+        elif action == "forget_all":
+            for fact in memory.get_facts():
+                memory.forget(fact["kind"], fact["key"])
+            log.info("memory: cleared every stored fact by request")
+            await _publish_memory_state()
+    except Exception:
+        log.exception("memory command failed: %r", data)
+
+
 async def on_holo_state(topic: str, data) -> None:
     _holo["object"] = (data or {}).get("object")
     parts = (data or {}).get("parts")
@@ -846,3 +887,4 @@ def wire() -> None:
     bus.subscribe("chat.user", on_chat_user)
     bus.subscribe("client.hello", on_client_hello)
     bus.subscribe("hologram.state", on_holo_state)
+    bus.subscribe("memory.command", on_memory_command)

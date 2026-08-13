@@ -61,6 +61,8 @@ MODULE_KEYWORDS = {
     "smarthome": ["light", "lamp", "scene", "thermostat", "smart home", "automation"],
     "lab": ["lab", "robot", "rover", "simulation", "mission", "digital twin"],
     "budget": ["budget", "spending", "api usage", "how much have"],
+    "memory": ["what do you remember", "what you remember", "your memory",
+               "remember about me", "forget what you know", "stored facts"],
     "style": ["write like me", "in my style", "like neel", "my voice"],
 }
 
