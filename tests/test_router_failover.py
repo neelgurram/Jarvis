@@ -99,6 +99,26 @@ def test_quota_error_benches_the_model(monkeypatch):
     assert r._gemini_benched, "a 429 must bench the model so the next call skips it"
 
 
+def test_all_gemini_benched_hands_over_immediately(monkeypatch):
+    """With a backup configured, re-probing a quota-dead Gemini is a wasted
+    round trip on EVERY request for the next 30 minutes. Hand over instead."""
+    r = _router(monkeypatch, gemini_ok=True, free_ok=True)  # gemini would answer
+    for m in settings.gemini_models:
+        r._gemini_benched[m] = 9e18  # benched far into the future
+    text, tier = asyncio.run(r.generate([{"role": "user", "content": "hi"}], "fast"))
+    assert tier == "groq", "a fully benched Gemini must not be probed again"
+
+
+def test_all_gemini_benched_still_retries_when_there_is_no_backup(monkeypatch):
+    """Without an alternative, a stale bench must NOT lock out the only brain."""
+    r = _router(monkeypatch, gemini_ok=True, free_ok=False, providers=())
+    monkeypatch.setattr(settings, "free_provider_order", "")
+    for m in settings.gemini_models:
+        r._gemini_benched[m] = 9e18
+    text, tier = asyncio.run(r.generate([{"role": "user", "content": "hi"}], "fast"))
+    assert tier == "gemini", "with no backup, Gemini must still be tried"
+
+
 def test_no_free_keys_configured_is_a_clean_noop(monkeypatch):
     """With no keys the tier must vanish silently — old behavior, unchanged."""
     monkeypatch.setattr(settings, "groq_api_key", "")

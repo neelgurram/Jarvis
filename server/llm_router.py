@@ -325,8 +325,16 @@ class Router:
         now = time.time()
         models = settings.gemini_models
         live = [m for m in models if self._gemini_benched.get(m, 0.0) <= now]
+        if not live:
+            # Every Gemini model is benched. Retrying anyway is only worth a
+            # wasted round trip when there is nothing else — with a free
+            # tool-capable backup configured, hand over immediately instead of
+            # paying a doomed Gemini call on every request for the next 30 min.
+            if settings.free_providers:
+                raise RuntimeError("all Gemini models are out of free quota")
+            live = models  # no alternative: try anyway, the bench expires
         last: Exception | None = None
-        for model in live or models:  # all benched? try anyway, the bench expires
+        for model in live:
             try:
                 return await gemini_client.generate(messages, model=model, **kwargs)
             except Exception as exc:
