@@ -369,103 +369,16 @@ async def on_chat_user(topic: str, data) -> None:
 
     await bus.publish("chat.thinking", {"path": intent.path})
 
-    # Iterative design loop — "make it thinner and re-test", "try Kevlar
-    # instead", "what if I weigh 100 kg", "double the length" — adjust the last
-    # tested design and re-run. Fires before design/scenario so an ADJUSTMENT to
-    # an existing test isn't misread as a brand-new design.
-    if _w.design_loop and re.search(
-        r"\b(make it (?:thinner|thicker|stronger|weaker|longer|shorter|lighter|"
-        r"heavier|bigger|smaller)|(?:thinner|thicker|stronger|weaker) and "
-        r"(?:re-?test|test|try)|re-?test it|try (?:it )?(?:again|with|using)|"
-        r"what if i (?:weigh|am|'m|was)|use .{0,20}instead|switch to|"
-        r"double the|half the|twice the|triple the|increase the|decrease the|"
-        r"swing (?:harder|higher|gentler)|adjust)\b",
-        text, re.I,
-    ):
-        await bus.publish("design.adjust", {"query": text, "session": session})
-        if memory:
-            memory.add_message("user", text, session)
-        return
-
-    # 3D model design — "design a web shooter", "model a phone stand", "design
-    # me a X that does Y" — a functional, part-labeled 3D model + STL to print.
-    if _w.design and re.search(
-        r"\b(design|model|cad)\b.{0,30}\b(a|an|me a|me an|the)\b|"
-        r"\b(design|build|make|create)\b[^.?!]{0,40}\b(shooter|device|gadget|"
-        r"holder|stand|mount|bracket|tool|gear|mechanism|enclosure|case|"
-        r"container|contraption|gizmo|widget|part|component|adapter|clip|"
-        r"handle|nozzle|reservoir|launcher|dispenser)\b|"
-        r"\b(3d model|3-d model|cad model)\b",
-        text, re.I,
-    ):
-        await bus.publish("design.request", {"query": text, "session": session})
-        if memory:
-            memory.add_message("user", text, session)
-        return
-
-    # Scenario simulation — a WATCHABLE physics test: a figure swinging on the
-    # strand (holds or snaps), a drop test, a pull test. Real physics, visible
-    # pass/fail. Fires before the generic R&D route.
-    if _w.scenario and re.search(
-        r"\bswing test\b|\bdrop test\b|\bpull test\b|\btest .{0,24}swing|"
-        r"\bswing(?:ing)? (?:on|from) (?:it|the|a|this)|\bsomeone swinging\b|"
-        r"\bcan (?:i|we|you|someone) swing\b|\brun a scenario\b|"
-        r"\b(?:simulate|show|animate) .{0,24}swing\b|\bswinging on\b",
-        text, re.I,
-    ):
-        await bus.publish("scenario.request", {"query": text, "session": session})
-        if memory:
-            memory.add_message("user", text, session)
-        return
-
-    # R&D MODE — the autonomous research/engineering workspace. Any R&D-shaped
-    # request (build a compound, test a material, simulate making something,
-    # write code, calculate, verify) routes here WITHOUT a magic phrase; R&D
-    # mode classifies it, dispatches to the right engine (chemistry, materials,
-    # physics, simulation, code), auto-projects a hologram, and runs the
-    # accuracy checker on the result. This is what makes him Jarvis.
-    from . import wiring as _wiring
-
-    rnd_trigger = re.search(
-        # science / compute verbs
-        r"\b(simulat\w+|synthesi[sz]e|calculate|compute|run the (?:numbers|"
-        r"calculation|simulation)|run a simulation|tensile|load[- ]bearing|"
-        r"molecular weight|factor of safety|pendulum|trajectory|projectile|"
-        r"stress|strain|deflection|how (?:strong|thick|much force|many|heavy)|"
-        r"what (?:material|diameter|thickness|cross.?section)|strong enough|"
-        r"hold (?:me|a person|my weight|us)|"
-        # feasibility
-        r"is (?:it|a|this|that|there) .{0,40}possible|is .{0,30}(?:feasible|"
-        r"realistic|achievable)|could (?:i|we|you|it|a) .{0,30}(?:build|make|"
-        r"hold|support|work)|would .{0,30}(?:hold|support|work|break)|"
-        # code development
-        r"write (?:me )?(?:some )?(?:code|a (?:program|script|function))|"
-        r"\bcode (?:to|for|that)|\bprogram (?:to|that)|\bscript (?:to|that)|"
-        r"\balgorithm\b|"
-        # verification / analysis
-        r"verify|check the accuracy|analy[sz]e (?:the|this|whether)|"
-        r"test (?:if|whether|how))\b"
-        # build/make/synthesize <anything> paired with check/verify/test/see
-        r"|\b(?:build|make|create|synthesi[sz]e|assemble|develop|design)\b"
-        r"[^.?!]{0,40}\b(?:and |then )?(?:check|verify|test|analy[sz]e|"
-        r"see if|confirm|validate)\b"
-        # build/make/design + an R&D object
-        r"|\b(?:build|make|create|develop|design|engineer|formulate|fabricate|"
-        r"invent|model)\b[^.?!]{0,44}\b(compound|material|molecule|structure|"
-        r"polymer|fluid|alloy|plastic|silk|app|application|program|script|code|"
-        r"function|website|algorithm|device|circuit|chemical|solution|mixture|"
-        r"substance|web|reactor|prototype)\b"
-        # compare materials
-        r"|\bcompare\b.{0,40}\b(strength|material|silk|kevlar|steel|carbon|"
-        r"fib(?:er|re)|dyneema|nylon|titanium|aluminum|aluminium|tensile|"
-        r"graphene|spider)\b",
-        text, re.I,
-    )
-    if _wiring.rnd_mode and rnd_trigger:
-        await bus.publish("ui.open", {"panel": "rnd", "context": text})
-        await bus.publish("rnd.request", {"query": text, "session": session})
-        if memory:
-            memory.add_message("user", text, session)
+    # ---------------------------------------------------------- ENGINES
+    # Design, scenario and R&D all have agent tools, and the AGENT picks
+    # between them by reasoning over the full catalogue. That replaces a race
+    # between three greedy regexes settled by declaration order: the R&D
+    # trigger alone is a 30-line pattern matching "how strong", "is it
+    # possible", "verify" and "write code", so it regularly claimed turns meant
+    # for another engine and answered questions with "Verified, sir."
+    # The ladder is kept verbatim below as the NO-AGENT fallback, so an install
+    # with no API keys still reaches every engine exactly as it used to.
+    if agent is None and await _legacy_engines(text, session, intent):
         return
 
     # Open the right surfaces immediately — the switchboard never waits on the LLM.
@@ -474,39 +387,9 @@ async def on_chat_user(topic: str, data) -> None:
     if intent.hologram_object:
         await bus.publish("hologram.load", {"object": intent.hologram_object, "source": "voice"})
 
-    # Teaching (Phase 14/20/21): "explain/teach me X" drives the whiteboard
-    # lesson — key concepts, takeaways, a diagram — narrated as it's drawn.
-    teach_m = re.search(
-        r"\b(?:explain|teach me(?: about)?|walk me through|help me understand|"
-        r"break down|what is|how (?:do(?:es)?|to)|tell me about)\b\s+(?P<topic>.{3,80})",
-        text, re.I,
-    )
-    if teach_m and ("tutor" in intent.modules or "whiteboard" in intent.modules
-                    or re.match(r"^\s*(explain|teach me|walk me through)", text, re.I)):
-        topic = teach_m.group("topic").strip(" ?.!")
-        depth = 3 if intent.path == "deep" else 2
-        await bus.publish("ui.open", {"panel": "whiteboard", "context": topic})
-        await bus.publish("teach.request", {"topic": topic, "depth": depth})
-        if memory:
-            memory.add_message("user", text, session)
+    # Teaching also has an agent tool (`teach`), so the same rule applies.
+    if agent is None and await _legacy_teaching(text, session, intent):
         return
-        # Pure projection request (no teaching): deterministic reply — the LLM
-        # must never freestyle-narrate what the viewer did or didn't load.
-        if "tutor" not in intent.modules and "whiteboard" not in intent.modules:
-            nice = {
-                "ironman": "Iron Man suit", "pc": "desktop PC schematic",
-                "gpu": "graphics card", "cpu": "processor",
-                "solar_system": "solar system", "arc_reactor": "arc reactor",
-                "dna": "DNA double helix",
-            }.get(intent.hologram_object, intent.hologram_object.replace("_", " "))
-            reply = f"Projecting the {nice}, sir."
-            if memory:
-                memory.add_message("user", text, session)
-                memory.add_message("assistant", reply, session)
-            await bus.publish(
-                "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
-            )
-            return
 
     # Risky requests: confirm BEFORE any action or promise.
     if intent.risk:
@@ -669,6 +552,138 @@ async def on_chat_user(topic: str, data) -> None:
         return
 
     await _plain_answer(text, session, intent)
+
+
+async def _legacy_engines(text: str, session: str, intent) -> bool:
+    """The pre-agent engine ladder, used ONLY when no agent is configured.
+
+    Returns True if it claimed the turn. Kept verbatim (ordering included) so a
+    keyless install behaves exactly as it always did; with an agent present
+    these engines are reached as TOOLS instead, chosen by reasoning.
+    """
+    from . import wiring as _w
+
+    # Iterative design loop — "make it thinner and re-test", "try Kevlar
+    # instead", "what if I weigh 100 kg", "double the length" — adjust the last
+    # tested design and re-run. Fires before design/scenario so an ADJUSTMENT to
+    # an existing test isn't misread as a brand-new design.
+    if _w.design_loop and re.search(
+        r"\b(make it (?:thinner|thicker|stronger|weaker|longer|shorter|lighter|"
+        r"heavier|bigger|smaller)|(?:thinner|thicker|stronger|weaker) and "
+        r"(?:re-?test|test|try)|re-?test it|try (?:it )?(?:again|with|using)|"
+        r"what if i (?:weigh|am|'m|was)|use .{0,20}instead|switch to|"
+        r"double the|half the|twice the|triple the|increase the|decrease the|"
+        r"swing (?:harder|higher|gentler)|adjust)\b",
+        text, re.I,
+    ):
+        await bus.publish("design.adjust", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return True
+
+    # 3D model design — "design a web shooter", "model a phone stand", "design
+    # me a X that does Y" — a functional, part-labeled 3D model + STL to print.
+    if _w.design and re.search(
+        r"\b(design|model|cad)\b.{0,30}\b(a|an|me a|me an|the)\b|"
+        r"\b(design|build|make|create)\b[^.?!]{0,40}\b(shooter|device|gadget|"
+        r"holder|stand|mount|bracket|tool|gear|mechanism|enclosure|case|"
+        r"container|contraption|gizmo|widget|part|component|adapter|clip|"
+        r"handle|nozzle|reservoir|launcher|dispenser)\b|"
+        r"\b(3d model|3-d model|cad model)\b",
+        text, re.I,
+    ):
+        await bus.publish("design.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return True
+
+    # Scenario simulation — a WATCHABLE physics test: a figure swinging on the
+    # strand (holds or snaps), a drop test, a pull test. Real physics, visible
+    # pass/fail. Fires before the generic R&D route.
+    if _w.scenario and re.search(
+        r"\bswing test\b|\bdrop test\b|\bpull test\b|\btest .{0,24}swing|"
+        r"\bswing(?:ing)? (?:on|from) (?:it|the|a|this)|\bsomeone swinging\b|"
+        r"\bcan (?:i|we|you|someone) swing\b|\brun a scenario\b|"
+        r"\b(?:simulate|show|animate) .{0,24}swing\b|\bswinging on\b",
+        text, re.I,
+    ):
+        await bus.publish("scenario.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return True
+
+    # R&D MODE — the autonomous research/engineering workspace. Any R&D-shaped
+    # request (build a compound, test a material, simulate making something,
+    # write code, calculate, verify) routes here WITHOUT a magic phrase; R&D
+    # mode classifies it, dispatches to the right engine (chemistry, materials,
+    # physics, simulation, code), auto-projects a hologram, and runs the
+    # accuracy checker on the result. This is what makes him Jarvis.
+    from . import wiring as _wiring
+
+    rnd_trigger = re.search(
+        # science / compute verbs
+        r"\b(simulat\w+|synthesi[sz]e|calculate|compute|run the (?:numbers|"
+        r"calculation|simulation)|run a simulation|tensile|load[- ]bearing|"
+        r"molecular weight|factor of safety|pendulum|trajectory|projectile|"
+        r"stress|strain|deflection|how (?:strong|thick|much force|many|heavy)|"
+        r"what (?:material|diameter|thickness|cross.?section)|strong enough|"
+        r"hold (?:me|a person|my weight|us)|"
+        # feasibility
+        r"is (?:it|a|this|that|there) .{0,40}possible|is .{0,30}(?:feasible|"
+        r"realistic|achievable)|could (?:i|we|you|it|a) .{0,30}(?:build|make|"
+        r"hold|support|work)|would .{0,30}(?:hold|support|work|break)|"
+        # code development
+        r"write (?:me )?(?:some )?(?:code|a (?:program|script|function))|"
+        r"\bcode (?:to|for|that)|\bprogram (?:to|that)|\bscript (?:to|that)|"
+        r"\balgorithm\b|"
+        # verification / analysis
+        r"verify|check the accuracy|analy[sz]e (?:the|this|whether)|"
+        r"test (?:if|whether|how))\b"
+        # build/make/synthesize <anything> paired with check/verify/test/see
+        r"|\b(?:build|make|create|synthesi[sz]e|assemble|develop|design)\b"
+        r"[^.?!]{0,40}\b(?:and |then )?(?:check|verify|test|analy[sz]e|"
+        r"see if|confirm|validate)\b"
+        # build/make/design + an R&D object
+        r"|\b(?:build|make|create|develop|design|engineer|formulate|fabricate|"
+        r"invent|model)\b[^.?!]{0,44}\b(compound|material|molecule|structure|"
+        r"polymer|fluid|alloy|plastic|silk|app|application|program|script|code|"
+        r"function|website|algorithm|device|circuit|chemical|solution|mixture|"
+        r"substance|web|reactor|prototype)\b"
+        # compare materials
+        r"|\bcompare\b.{0,40}\b(strength|material|silk|kevlar|steel|carbon|"
+        r"fib(?:er|re)|dyneema|nylon|titanium|aluminum|aluminium|tensile|"
+        r"graphene|spider)\b",
+        text, re.I,
+    )
+    if _wiring.rnd_mode and rnd_trigger:
+        await bus.publish("ui.open", {"panel": "rnd", "context": text})
+        await bus.publish("rnd.request", {"query": text, "session": session})
+        if memory:
+            memory.add_message("user", text, session)
+        return True
+    return False
+
+
+async def _legacy_teaching(text: str, session: str, intent) -> bool:
+    """Pre-agent teaching dispatch — see _legacy_engines. Returns True if it
+    claimed the turn."""
+    # Teaching (Phase 14/20/21): "explain/teach me X" drives the whiteboard
+    # lesson — key concepts, takeaways, a diagram — narrated as it's drawn.
+    teach_m = re.search(
+        r"\b(?:explain|teach me(?: about)?|walk me through|help me understand|"
+        r"break down|what is|how (?:do(?:es)?|to)|tell me about)\b\s+(?P<topic>.{3,80})",
+        text, re.I,
+    )
+    if teach_m and ("tutor" in intent.modules or "whiteboard" in intent.modules
+                    or re.match(r"^\s*(explain|teach me|walk me through)", text, re.I)):
+        topic = teach_m.group("topic").strip(" ?.!")
+        depth = 3 if intent.path == "deep" else 2
+        await bus.publish("ui.open", {"panel": "whiteboard", "context": topic})
+        await bus.publish("teach.request", {"topic": topic, "depth": depth})
+        if memory:
+            memory.add_message("user", text, session)
+        return True
+    return False
 
 
 async def _plain_answer(text: str, session: str, intent) -> None:

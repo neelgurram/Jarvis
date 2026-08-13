@@ -105,6 +105,19 @@ def wire(bus) -> None:
         )
         return {"ok": True, "presented": True, "simulated": query}
 
+    async def rnd_mode(args: dict):
+        """R&D mode was the ONE engine with no tool: it could only ever be
+        reached by its own regex branch, so the agent was unable to choose it."""
+        query = str((args or {}).get("query", "")).strip()
+        if not query:
+            return {"ok": False, "error": "no R&D question given"}
+        await bus.publish("ui.open", {"panel": "rnd", "context": query})
+        await bus.publish(
+            "rnd.request",
+            {"query": query, "session": (args or {}).get("session", "default")},
+        )
+        return {"ok": True, "presented": True, "researched": query}
+
     async def run_scenario(args: dict):
         args = args or {}
         query = str(args.get("query", "")).strip()
@@ -270,6 +283,26 @@ def wire(bus) -> None:
         },
         run_simulation,
         aliases=("simulate",),  # simulation.py's own tool returns real results
+    )
+    _register_if_absent(
+        "rnd_mode",
+        "Open R&D mode: rigorous research-grade analysis of a material, "
+        "structure or engineering question, with real figures, sourced data and "
+        "an accuracy check. Use for deep 'is this actually possible', "
+        "'what would it really take', or material-comparison questions that "
+        "deserve more than a conversational answer.",
+        {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The full request, in the user's own words.",
+                }
+            },
+            "required": ["query"],
+        },
+        rnd_mode,
+        aliases=("rnd",),  # rnd_mode.py's own tool wins if the engine started
     )
     _register_if_absent(
         "run_scenario",
