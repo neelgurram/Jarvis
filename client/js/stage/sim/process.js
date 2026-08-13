@@ -1112,4 +1112,25 @@ window.ProcessView = {
   show, clear, replay,
   get visible() { return root.visible; },
   get stages() { return data ? data.stages.length : 0; },
+
+  // Uniform hand-control surface — see gestures/holo-control.js. This is a
+  // running animation rather than an object, so it exposes orbit + zoom only:
+  // there is no part to pull out and nothing to explode. `line` (not `root`)
+  // is the content group — root carries the pedestal position.
+  __manip: {
+    kind: "process",
+    get active() { return root.visible; },
+    rotate(dx, dy) {
+      line.rotation.y += dx;
+      line.rotation.x = THREE.MathUtils.clamp(line.rotation.x + dy, -0.7, 0.7);
+    },
+    scaleBy(f) {
+      const s = THREE.MathUtils.clamp((line.scale.x || 1) * f, 0.4, 2.6);
+      line.scale.setScalar(s);
+    },
+    reset() {
+      line.rotation.set(0, 0, 0);
+      line.scale.setScalar(1);
+    },
+  },
 };

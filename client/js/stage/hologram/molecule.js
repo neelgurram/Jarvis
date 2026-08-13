@@ -661,6 +661,11 @@ function show(payload) {
     window.toast?.("warn", "Empty molecule payload — nothing to project.");
     return;
   }
+  // One thing on the pedestal at a time (design.js does the same). Without
+  // this a molecule could appear while a library model was still projected,
+  // leaving two holograms live and hand control ambiguous.
+  try { window.HoloView?.close?.(); } catch {}
+  try { window.DesignView?.clear?.(); } catch {}
   // Frame-only payloads (from the simulation engine) carry no top-level atoms —
   // the structure lives in `frames`. Derive the assembled molecule from the
   // FINAL frame so it renders (and can animate the build). This is the fix for
@@ -1327,6 +1332,37 @@ window.MolSim = {
   show, close, replay,
   get atoms() { return atoms.length; },
   get bonds() { return bonds.length; },
+
+  // Uniform hand-control surface — see gestures/holo-control.js.
+  // A molecule has no explode state (the bonds are the whole point), so
+  // setExplode is intentionally absent and the router simply skips it.
+  __manip: {
+    kind: "molecule",
+    get active() { return root.visible && atoms.length > 0; },
+    rotate(dx, dy) {
+      mount.rotation.y += dx;
+      mount.rotation.x = THREE.MathUtils.clamp(mount.rotation.x + dy, -0.7, 0.7);
+    },
+    scaleBy(f) {
+      scaleSpring.target = THREE.MathUtils.clamp(scaleSpring.target * f, 0.4, 2.6);
+    },
+    reset() {
+      if (selected) setBoost(selected, 0);
+      selected = null;
+      highlightBondsOf(null);
+      hideTip();
+    },
+    setSpin(v) { spin = !!v; },
+    get spin() { return spin; },
+    selectAt(x, y) {
+      const mesh = pickAtom(x, y);
+      if (selected && selected !== mesh) setBoost(selected, 0);
+      selected = mesh;
+      highlightBondsOf(mesh);
+      if (mesh) setBoost(mesh, 0.85);
+      return mesh;
+    },
+  },
 
   __edit: {
     kind: "molecule",

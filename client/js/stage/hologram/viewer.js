@@ -743,39 +743,10 @@ function updateEditLayers(dt) {
   }
 }
 
-/* ---------- gestures (local events; destructive actions impossible) ---------- */
-JBus.on("gesture.action", (g) => {
-  if (!current) return;
-  switch (g.name) {
-    case "explode": setExplode(1); break;
-    case "fist":
-      setExplode(0);
-      rig.releaseDrags(); // fist also sends dragged parts home
-      clearPartedOut();
-      break;
-    case "pinch_move":
-      if (selected) {
-        rig.nudgeScreen(selected, g.dx || 0, g.dy || 0); // move the part, movie-style
-      } else {
-        mount.rotation.y += (g.dx || 0) * 3.2;
-        mount.rotation.x = THREE.MathUtils.clamp(
-          mount.rotation.x + (g.dy || 0) * 2.0, -0.7, 0.7);
-      }
-      break;
-    case "spread":
-      scaleSpring.target = THREE.MathUtils.clamp(
-        scaleSpring.target * (1 + (g.delta || 0)), 0.45, 2.4);
-      break;
-    case "rotate": mount.rotation.y += g.delta || 0; break;
-    case "swipe_left": cycle(-1); break;
-    case "swipe_right": cycle(1); break;
-    case "freeze": frozen = !frozen; break;
-    case "point_tap":
-      if (g.x != null) pickAt(g.x * innerWidth, g.y * innerHeight, true);
-      break;
-  }
-  syncPanel();
-});
+/* ---------- gestures ----------------------------------------------------
+   Handled centrally by gestures/holo-control.js via the __manip API below,
+   so hands drive EVERY renderer (generated models, molecules, physics rigs),
+   not just this one. Destructive actions remain impossible by gesture.      */
 
 function cycle(dirn) {
   const ids = [...MODELS.keys()];
@@ -982,6 +953,44 @@ window.HoloView = {
   get id() { return current?.id || null; },
   get name() { return current?.name || null; },
   get hasModel() { return !!current && root.visible; },
+  // Lets the other projectors enforce one-thing-on-the-pedestal.
+  close: () => closeViewer(),
+
+  // Uniform hand-control surface. The library viewer used to own the ONLY
+  // gesture handler, which is why hands worked here and nowhere else — a
+  // generated model, a molecule or a physics rig could not be touched at all.
+  // The handler now lives in gestures/holo-control.js and drives whichever
+  // renderer holds the pedestal through this same API.
+  __manip: {
+    kind: "model",
+    get active() { return root.visible && !!current; },
+    rotate(dx, dy) {
+      mount.rotation.y += dx;
+      mount.rotation.x = THREE.MathUtils.clamp(mount.rotation.x + dy, -0.7, 0.7);
+    },
+    scaleBy(f) {
+      scaleSpring.target = THREE.MathUtils.clamp(scaleSpring.target * f, 0.45, 2.4);
+    },
+    setExplode(amount) { setExplode(amount); syncPanel(); },
+    reset() {
+      setExplode(0);
+      rig.releaseDrags();
+      clearPartedOut();
+      clearHighlight();
+      syncPanel();
+    },
+    setSpin(v) { spin = !!v; },
+    get spin() { return spin; },
+    selectAt(x, y) { pickAt(x, y, true); return selected; },
+    // Only the library viewer can do these two — the router feature-detects.
+    nudgeSelected(dx, dy) {
+      if (!selected) return false;
+      rig.nudgeScreen(selected, dx, dy);
+      return true;
+    },
+    cycle(dirn) { cycle(dirn); },
+    freezeToggle() { frozen = !frozen; return frozen; },
+  },
 
   __edit: {
     kind: "model",

@@ -124,6 +124,7 @@ const FEATURES = [
   "./stage/sim/process.js",    // Stage 4d: wet-spinning / creation animation — dope→spinneret→bath→draw→wind
   "./stage/hologram/design.js", // Design spec → interactive hologram: parts labeled by function, explode, STL
   "./gestures/camera.js",      // Stage 5
+  "./gestures/holo-control.js", // hands drive EVERY renderer, not just the library viewer
   "./ui/panels/whiteboard/board.js", // Stage 6
   "./ui/panels/tutor.js",      // Stage 7
   "./ui/panels/smarthome.js",

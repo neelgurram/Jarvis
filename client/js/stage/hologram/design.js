@@ -483,9 +483,12 @@ function show(payload) {
     return;
   }
 
-  // One thing on the pedestal at a time — clear the other projectors.
+  // One thing on the pedestal at a time — clear the other projectors. The
+  // library viewer was missing here, so a generated model could appear on top
+  // of a library one, leaving two holograms live and hand control ambiguous.
   try { window.MolSim?.close?.(); } catch {}
   try { window.Scenario?.clear?.(); } catch {}
+  try { window.HoloView?.close?.(); } catch {}
 
   disposeDevice();
   lastSpec = spec;
@@ -1295,6 +1298,30 @@ window.DesignView = {
   explode: (on = true) => explode(!!on),
   get parts() { return parts.length; },
   get exploded() { return isExploded(); },
+
+  // Uniform hand-control surface (see gestures/holo-control.js). Every
+  // renderer that can own the pedestal exposes this, so ONE gesture router
+  // drives all of them instead of each growing its own copy of the handler.
+  __manip: {
+    kind: "design",
+    get active() { return root.visible && parts.length > 0; },
+    rotate(dx, dy) {
+      mount.rotation.y += dx;
+      mount.rotation.x = THREE.MathUtils.clamp(mount.rotation.x + dy, -0.7, 0.7);
+    },
+    scaleBy(f) {
+      scaleSpring.target = THREE.MathUtils.clamp(scaleSpring.target * f, 0.4, 2.6);
+    },
+    setExplode(amount) { explode(amount > 0.5); },
+    reset() { explode(false); selectMesh(null); },
+    setSpin(v) { spin = !!v; },
+    get spin() { return spin; },
+    selectAt(x, y) {
+      const mesh = pickPart(x, y);
+      selectMesh(mesh);
+      return mesh;
+    },
+  },
 
   __edit: {
     kind: "design",
