@@ -290,9 +290,21 @@ async def on_chat_user(topic: str, data) -> None:
         from .molecule_display import NAME_TO_SPECIES
 
         # Fictional / material names -> full synthesis simulation (real analog).
-        if cand and any(re.search(r"\b(web fluid|webbing|spider silk|spider web|"
-                                   r"spiderman|spider-man|web shooter)\b", c, re.I)
-                        for c in cand) and _w.simulation:
+        # AGENT-GATED. This keyword list hardcodes "web shooter", so ANY request
+        # containing it — including "create me a 3D MODEL of a web shooter" —
+        # was force-fed to the material synthesiser and answered with a lecture
+        # on spider silk. The object being fictional says nothing about what the
+        # user wants DONE with it: a model, a design, a simulation. Only the
+        # agent can tell those apart, so with an agent present it decides.
+        # Without one, the old keyword route survives as the fallback.
+        if (
+            agent is None
+            and cand
+            and any(re.search(r"\b(web fluid|webbing|spider silk|spider web|"
+                              r"spiderman|spider-man|web shooter)\b", c, re.I)
+                    for c in cand)
+            and _w.simulation
+        ):
             await bus.publish("simulate.request", {"query": text, "session": session})
             if memory:
                 memory.add_message("user", text, session)

@@ -70,6 +70,42 @@ def test_engine_requests_reach_the_agent(engines, text):
     )
 
 
+@pytest.mark.parametrize("text", [
+    "create me a 3d model of a web shooter",
+    "design a web shooter",
+    "make me a web shooter model i can print",
+    "show me a hologram of a web shooter",
+])
+def test_a_web_shooter_MODEL_request_is_not_hijacked_into_a_silk_lecture(engines, text):
+    """"web shooter" was hardcoded into a keyword list that force-routed to the
+    MATERIAL synthesiser, so asking for a 3D MODEL of one produced a lecture on
+    how spider silk is made. The object being fictional says nothing about what
+    the user wants DONE with it."""
+    a = _FakeAgent()
+    seen = route(text, agent=a, router=_FakeRouter())
+    assert "simulate.request" not in topics(seen), (
+        f"{text!r} was force-fed to the material synthesiser: {topics(seen)}"
+    )
+    assert a.calls, "the agent never got to choose the right tool"
+
+
+def test_actually_asking_to_MAKE_web_fluid_still_reaches_an_engine(engines):
+    """The fix must not cost the legitimate case: with no agent, wanting to
+    MAKE the stuff still reaches a real engine rather than falling through to
+    plain chat."""
+    seen = route("make web fluid", agent=None, router=_FakeRouter())
+    fired = [t for t in topics(seen) if t.endswith(".request")]
+    assert fired, f"the legitimate 'make it' case lost its engine: {topics(seen)}"
+
+
+def test_with_an_agent_the_make_it_case_is_the_agents_call(engines):
+    """Not a regression — deciding between synthesising, designing and
+    projecting is exactly what the agent is for."""
+    a = _FakeAgent()
+    route("make web fluid", agent=a, router=_FakeRouter())
+    assert a.calls
+
+
 def test_a_feasibility_question_is_answered_not_swallowed_by_rnd(engines):
     """"Is it possible to build X" is a QUESTION. It must get a straight answer
     from the brain — the R&D trigger used to claim it and reply "Verified, sir."

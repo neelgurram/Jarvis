@@ -889,11 +889,16 @@ class DesignEngine:
             "caveats": caveats,
         }
         await self._publish("design.model", {"spec": spec})
-        await self._publish("design.result", result)
+        # ANSWER FIRST, verdict second. The bus awaits its subscribers, so
+        # publishing design.result here ran R&D's accuracy pass to completion —
+        # and its one-line confidence note ("Verified, sir.") was spoken BEFORE
+        # this reply. Asking for a 3D model and hearing only "Verified, sir."
+        # is not an answer; the footnote has to follow the substance.
         await self._publish("chat.reply", {
             "text": self._spoken(spec, analysis, stl_url),
             "speak": True, "tier": "design",
         })
+        await self._publish("design.result", result)
         await self._publish("whiteboard.draw", {
             "ops": self._whiteboard_ops(spec, analysis, stl_url)})
 
@@ -930,12 +935,22 @@ class DesignEngine:
                         return spec
             except Exception:
                 log.exception("design: LLM spec generation failed")
-        # deterministic fallback (always valid)
+        # Deterministic fallback (always a valid, printable spec) so the flow
+        # never dies. But it is a WEB SHOOTER, and showing "Web Shooter" on
+        # screen to someone who asked for a phone stand is how JARVIS looked
+        # obsessed with web fluid. Only keep that name when it was actually
+        # asked for; otherwise say plainly that this is a placeholder.
         fb = fallback_spec()
-        # tag the fallback name with the query intent if it clearly isn't a web shooter
-        if not re.search(r"web\s*shoot|web-?shoot|shoot.*fluid|fluid.*shoot", query.lower()):
-            fb["summary"] = ("Fallback design (a wrist fluid launcher) — the model "
-                             "did not return a usable spec for: " + query.strip()[:120])
+        if not re.search(r"web\s*shoot|web-?shoot|shoot.*fluid|fluid.*shoot",
+                         query.lower()):
+            wanted = query.strip()[:60]
+            fb["name"] = f"Placeholder (couldn't design: {wanted})"
+            fb["summary"] = (
+                "I could not produce a usable design for "
+                f"\"{wanted}\", sir — this is a generic fluid-launcher body "
+                "standing in for it, NOT the thing you asked for. Ask again and "
+                "I'll retry."
+            )
         return validate_spec(fb) or fallback_spec()
 
     # ------------------------------------------------------------------ text
