@@ -273,6 +273,101 @@ class DesktopControl:
         return {"ok": True, "aborted": True, "stream": "stopped"}
 
     # ------------------------------------------------------------ vision
+    async def _find_on_screen(self, args: dict) -> dict:
+        """Locate a described UI element and return WHERE it is.
+
+        This is the missing link between eyes and hands. JARVIS could already
+        SEE the screen (prose) and CLICK a pixel (x,y in 0..1), but had no way
+        to get from "the Send button" to a coordinate — so he could describe
+        your screen forever and never operate it.
+
+        Returns normalized 0..1 coordinates, exactly what click_at/move_mouse
+        already take. Honest by construction: if the element cannot be found
+        that is reported as not-found, never a guessed centre-screen click.
+        """
+        target = str((args or {}).get("target", "")).strip()
+        if not target:
+            return {"ok": False, "error": "no target described"}
+        # settings, not raw os.environ: config.py is what loads .env, so
+        # reading the environment directly only worked when something else
+        # happened to import config first.
+        from .config import settings as _s  # noqa: PLC0415 - lazy
+
+        key = (_s.gemini_api_key or "").strip()
+        if not key:
+            return {"ok": False,
+                    "error": "no vision model configured — set GEMINI_API_KEY"}
+        try:
+            await self._capture_and_store()
+        except Exception as exc:
+            return {"ok": False, "error": f"screen capture failed: {exc}"}
+        frame = _last_frame
+        if not frame:
+            return {"ok": False, "error": "no screen frame available"}
+
+        b64 = base64.b64encode(frame[0]).decode("ascii")
+        prompt = (
+            "You are locating ONE UI element in a screenshot so a computer can "
+            f"click it. TARGET: {target}\n\n"
+            "Reply with STRICT JSON only — no prose, no code fences:\n"
+            '{"found": true, "x": 0.0, "y": 0.0, "label": "what you found", '
+            '"confidence": 0.0}\n\n'
+            "x,y must be the CENTRE of the element as a fraction of image width "
+            "and height (0,0 = top-left, 1,1 = bottom-right). If the target is "
+            "NOT visible, return {\"found\": false} and do not invent coordinates."
+        )
+        try:
+            raw = await asyncio.to_thread(_gemini_vision, key, b64, prompt)
+        except Exception as exc:
+            log.exception("find_on_screen failed")
+            return {"ok": False, "error": f"vision request failed: {exc}"}
+
+        got = _extract_locate_json(raw)
+        if not got or not got.get("found"):
+            return {
+                "ok": True, "found": False, "target": target,
+                "hint": ("Not visible on this screen. Say so — do NOT click "
+                         "anywhere. Scroll or open the right app, then look again."),
+            }
+        try:
+            x = float(got.get("x")); y = float(got.get("y"))
+        except (TypeError, ValueError):
+            return {"ok": True, "found": False, "target": target,
+                    "hint": "The model returned no usable coordinates."}
+        if not (0.0 <= x <= 1.0 and 0.0 <= y <= 1.0):
+            return {"ok": True, "found": False, "target": target,
+                    "hint": "Coordinates were out of range."}
+
+        return {
+            "ok": True, "found": True, "target": target,
+            "x": round(x, 4), "y": round(y, 4),
+            "pixel": {"x": int(round(x * (frame[1] - 1))),
+                      "y": int(round(y * (frame[2] - 1)))},
+            "label": str(got.get("label") or "")[:120],
+            "confidence": got.get("confidence"),
+            "hint": "Pass this x and y straight to click_at or move_mouse.",
+        }
+
+    async def _click_on(self, args: dict) -> dict:
+        """Find a described element and click it — look, locate, click, in one.
+
+        This is what the agent wants almost every time, and doing it in a single
+        tool means the screen cannot change between the look and the click.
+        """
+        located = await self._find_on_screen(args)
+        if not located.get("ok") or not located.get("found"):
+            return located
+        clicked = await self._click_at({"x": located["x"], "y": located["y"]})
+        if not clicked.get("ok"):
+            return clicked
+        return {
+            "ok": True,
+            "clicked": located.get("label") or located["target"],
+            "at": clicked.get("clicked"),
+            "hint": ("Clicked. Call describe_screen to CONFIRM it did what you "
+                     "expected before telling the user it worked."),
+        }
+
     async def _describe_screen(self, args: dict) -> dict:
         """Send the current frame to Gemini's free vision endpoint, honestly.
 
@@ -281,7 +376,12 @@ class DesktopControl:
         that a paid tier would need the governor). Never leaves the machine
         unless this tool is explicitly invoked.
         """
-        key = os.environ.get("GEMINI_API_KEY", "").strip()
+        # settings, not raw os.environ: config.py is what loads .env, so
+        # reading the environment directly only worked when something else
+        # happened to import config first.
+        from .config import settings as _s  # noqa: PLC0415 - lazy
+
+        key = (_s.gemini_api_key or "").strip()
         if not key:
             return {
                 "ok": False,
@@ -392,9 +492,70 @@ class DesktopControl:
             },
             self._describe_screen,
         )
+        register(
+            "find_on_screen",
+            "Find WHERE something is on the screen. Describe the element in "
+            "plain words ('the Send button', 'the search box', 'the Chrome icon "
+            "in the taskbar') and get back x,y coordinates you can pass "
+            "straight to click_at or move_mouse. Returns found=false if it is "
+            "not visible — when that happens say so and do NOT click; scroll or "
+            "open the right app first, then look again.",
+            {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "The element to find, in plain words.",
+                    }
+                },
+                "required": ["target"],
+            },
+            self._find_on_screen,
+        )
+        register(
+            "click_on",
+            "Find a described element and CLICK it in one step — the normal way "
+            "to operate an app ('click_on the Send button'). Safer than "
+            "find_on_screen + click_at because the screen cannot change between "
+            "looking and clicking. Afterwards call describe_screen to CONFIRM it "
+            "worked before telling the user it did.",
+            {
+                "type": "object",
+                "properties": {
+                    "target": {
+                        "type": "string",
+                        "description": "The element to click, in plain words.",
+                    }
+                },
+                "required": ["target"],
+            },
+            self._click_on,
+        )
 
 
 # ------------------------------------------------------------ Gemini vision
+def _extract_locate_json(text: str) -> dict | None:
+    """Pull the locator's JSON object out of a reply, fences or prose included."""
+    import json  # noqa: PLC0415 - lazy
+    import re as _re  # noqa: PLC0415 - lazy
+
+    if not text:
+        return None
+    blob = str(text).strip()
+    fence = _re.search(r"```(?:json)?\s*(.+?)```", blob, _re.S)
+    if fence:
+        blob = fence.group(1).strip()
+    start = blob.find("{")
+    end = blob.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        got = json.loads(blob[start:end + 1])
+    except Exception:
+        return None
+    return got if isinstance(got, dict) else None
+
+
 def _gemini_vision(key: str, image_b64: str, prompt: str) -> str:
     """Blocking call to Gemini's free vision endpoint. Runs off the loop.
 
