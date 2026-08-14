@@ -41,6 +41,7 @@ from .tools.capabilities import PRESENTING
 
 log = logging.getLogger("jarvis.agent")
 
+_HISTORY_TURNS = 30      # past messages the agent sees (10 forgot too fast)
 MAX_STEPS = 4            # tool-calling rounds before we force a final answer
 MAX_CALLS_PER_STEP = 4   # ignore a runaway fan-out in a single round
 TOOL_TIMEOUT_S = 240.0   # a wedged engine must not hold the turn forever
@@ -432,7 +433,7 @@ class Agent:
                 facts = self.memory.context_block(session)
                 if facts:
                     messages.append({"role": "system", "content": facts})
-                messages.extend(self.memory.recent_messages(session, 10))
+                messages.extend(self.memory.recent_messages(session, _HISTORY_TURNS))
             except Exception:
                 log.exception("agent: memory context unavailable")
         messages.append({"role": "user", "content": text})

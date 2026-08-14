@@ -34,6 +34,11 @@ agent = None  # server.agent.Agent — the tool-using brain behind the fall-thro
 # parts: [...]}) — the parts list feeds the LLM edit translator.
 _holo = {"object": None, "parts": []}
 
+# How many past messages the brain sees. Ten was two or three exchanges — he
+# genuinely forgot what you said five turns ago, which is most of why he felt
+# like he had no memory of the conversation.
+_HISTORY_TURNS = 30
+
 # Elements the parametric atom model can build (mirrors client atom.js). A
 # request like "hydrogen atom" builds the real Bohr atom (protons/neutrons/
 # electrons you can then reveal), not an H2 molecule.
@@ -766,7 +771,7 @@ async def _plain_answer(text: str, session: str, intent) -> None:
         facts = memory.context_block(session)
         if facts:
             messages.append({"role": "system", "content": facts})
-        messages.extend(memory.recent_messages(session, 10))
+        messages.extend(memory.recent_messages(session, _HISTORY_TURNS))
     messages.append({"role": "user", "content": text})
 
     try:

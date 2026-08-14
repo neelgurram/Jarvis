@@ -75,6 +75,22 @@ _PREF_RE = re.compile(
 )
 _REMEMBER_RE = re.compile(r"\bremember(?:\s+that)?\s+([^\n]{3,240})", re.IGNORECASE)
 
+# CORRECTIONS. Being told you are wrong is the highest-signal thing a user ever
+# says, and nothing was learning from it — you could correct the same mistake
+# every day forever. Captured as durable guidance so it reaches later prompts.
+# Deliberately narrow: it needs an explicit correction opener, so ordinary
+# disagreement ("no thanks", "not now") never becomes a permanent rule.
+_CORRECTION_RE = re.compile(
+    r"\b(?:no[,.]?\s+(?:i\s+meant|it'?s|that'?s\s+(?:not|wrong)|actually)|"
+    r"that'?s\s+(?:not\s+right|wrong|incorrect)|"
+    r"i\s+(?:didn'?t|did\s+not)\s+(?:mean|say|ask)|"
+    r"actually[,]?\s+(?:i\s+meant|it'?s)|"
+    r"wrong[,.]?\s+(?:i\s+meant|it'?s)|"
+    r"not\s+what\s+i\s+(?:meant|asked)|"
+    r"stop\s+(?:saying|doing|calling)(?:\s+me)?)\b[,: ]*(?P<fix>[^\n]{0,200})",
+    re.IGNORECASE,
+)
+
 # Standing instructions — "from now on...", "I want you to always..." — these
 # are how Neel tunes JARVIS by voice, and they must stick forever.
 # A DURABLE instruction needs an explicit forever-marker. A bare "I want you to
@@ -273,6 +289,15 @@ class Memory:
                 note = m.group(1).strip(" .!?")
                 if len(note) > 2:
                     self.remember_fact("note", note.lower()[:48], note[:240])
+            # A correction is the highest-signal thing the user ever says.
+            m = _CORRECTION_RE.search(text)
+            if m:
+                fix = _clean_capture(m.group("fix") or "", max_words=24)
+                if fix and len(fix) > 3:
+                    self.remember_fact(
+                        "correction", fix.lower()[:48],
+                        f"Corrected me: {fix[:200]}",
+                    )
             if is_instruction:
                 m = _INSTRUCTION_RE.search(text)
                 if m:
