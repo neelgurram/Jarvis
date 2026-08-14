@@ -134,6 +134,7 @@ const FEATURES = [
   "./ui/panels/rnd.js",       // R&D MODE: autonomous router + accuracy checker
   "./ui/panels/budget.js",
   "./ui/panels/memory.js",    // review + forget what he stores about you
+  "./ui/panels/lecture.js",   // class assistant: live transcription + board reads -> notes
   "./ui/panels/style.js",
   "./ui/panels/screen.js",    // PC control: what JARVIS sees on the monitor
   "./ui/hud.js",

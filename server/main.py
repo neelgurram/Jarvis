@@ -55,6 +55,7 @@ CLIENT_PUB_ALLOW = (
     "edit.save", "edit.command",
     "budget.get", "telemetry.get", "memory.command", "voice.transcript",
     "voice.interrupt", "voice.command", "screen.stream", "desktop.abort",
+    "lecture.command", "lecture.frame",
 )
 
 # Topic patterns forwarded OUT to every connected client.
@@ -63,7 +64,7 @@ CLIENT_FWD_PATTERNS = (
     "telemetry.update", "budget.*", "smarthome.*", "lab.*", "tutor.*",
     "style.*", "research.*", "simulation.*", "sim.*", "scenario.*", "design.*", "code.*", "rnd.*",
     "toast", "gesture.key", "gesture.toggle", "memory.state", "agent.*", "edit.*",
-    "voice.*", "screen.*",
+    "voice.*", "screen.*", "lecture.state", "lecture.saved", "lecture.capture",
 )
 
 

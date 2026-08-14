@@ -166,6 +166,40 @@ async def on_chat_user(topic: str, data) -> None:
         )
         return
 
+    # CLASS ASSISTANT by voice — you are in a lecture and your hands are busy.
+    # Deliberately deterministic and above the brain: "stop taking notes" must
+    # stop recording instantly, never become a conversation about stopping.
+    lec = re.search(
+        r"\b(?:(?P<stop>stop|end|finish|quit)\s+(?:taking\s+)?(?:notes|recording|"
+        r"the\s+(?:lecture|class))|(?P<start>(?:start\s+)?(?:taking\s+notes|take\s+notes|"
+        r"record\s+(?:this\s+)?(?:lecture|class)|note\s+this\s+(?:lecture|class))"
+        r"|listen\s+to\s+(?:this\s+)?(?:lecture|class))"
+        r"|(?P<mark>mark\s+(?:that|this)|flag\s+(?:that|this))"
+        r"|(?P<sum>summar[iy]\w*\s+(?:the\s+)?(?:lecture|class|notes)))\b",
+        text, re.I,
+    )
+    if lec:
+        if lec.group("stop"):
+            action, said = "stop", None
+        elif lec.group("mark"):
+            action, said = "mark", "Marked, sir."
+        elif lec.group("sum"):
+            action, said = "summary", None
+        else:
+            action, said = "start", None
+        payload = {"action": action}
+        if action == "start":
+            m = re.search(r"\b(?:for|in|my)\s+([a-z][a-z0-9 ]{2,40})$", text, re.I)
+            if m:
+                payload["title"] = m.group(1).strip()
+        await bus.publish("lecture.command", payload)
+        if memory:
+            memory.add_message("user", text, session)
+        if said:
+            await bus.publish("chat.reply", {"text": said, "speak": True,
+                                             "tier": "lecture"})
+        return
+
     # Hand tracking on/off by voice — the webcam gesture control that lets you
     # sculpt a hologram with your hands. "use my hands", "enable hand tracking",
     # "let me control it with my hands", "turn off gesture control".

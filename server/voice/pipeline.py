@@ -30,6 +30,11 @@ _GARBAGE = {
     "hey jarvis.", "hey jarvis", "jarvis.", "jarvis", "hey jarvis?",
 }
 
+# Lecture capture chunk: ~20 s at 16 kHz. Whisper is markedly more accurate with
+# this much context than with one-second slices, and class notes do not need to
+# be live to the second.
+_LECTURE_CHUNK_SAMPLES = 16_000 * 20
+
 # Spoken sleep commands — honored INSIDE the pipeline, before the conversation.
 # "Jarvis, shut down" must actually silence him, immediately.
 import re
@@ -75,6 +80,14 @@ class VoicePipeline:
         # claim is fresh, then automatically speaks again — self-healing, so a
         # backgrounded iPad never leaves the PC permanently muted.
         self._remote_claim_until = 0.0
+        # LECTURE CAPTURE (class assistant). When on, every mic frame is ALSO
+        # buffered and transcribed in chunks — continuously, with no wake word.
+        # It taps the same frame loop rather than opening a second mic, so the
+        # wake word keeps working during a lecture and you can still interrupt
+        # to ask a question mid-class.
+        self._lecture_on = False
+        self._lecture_frames: list = []
+        self._lecture_samples = 0
         self._last_activity = time.monotonic()
         self._last_lock_prompt = 0.0
         self._speaker_lock = threading.Lock()
@@ -300,6 +313,10 @@ class VoicePipeline:
                 self._speaker.stop()  # cut any reply already mid-playback on the PC
         elif action == "audio_release":
             self._remote_claim_until = 0.0
+        elif action == "lecture_start":
+            self.set_lecture(True)
+        elif action == "lecture_stop":
+            self.set_lecture(False)
         elif action in ("mute_speaker", "unmute_speaker"):
             # Back-compat aliases (older clients): treat as a claim/release.
             if action == "mute_speaker":
@@ -402,6 +419,16 @@ class VoicePipeline:
                     self._bus.publish_threadsafe("voice.listening", {"on": False})
                 continue
 
+            # Lecture tap: buffer EVERY frame while recording a class, then
+            # transcribe in chunks off this thread. Runs before the sleep/wake
+            # logic so a lecture is captured whether or not JARVIS is listening
+            # for you — the lecturer never says "Hey JARVIS".
+            if self._lecture_on:
+                self._lecture_frames.append(frame)
+                self._lecture_samples += len(frame)
+                if self._lecture_samples >= _LECTURE_CHUNK_SAMPLES:
+                    self._flush_lecture_chunk()
+
             if self._sleeping:
                 # Asleep = deaf to everything EXCEPT the wake word.
                 listening = False
@@ -469,6 +496,59 @@ class VoicePipeline:
                 listening = False  # armed but nobody spoke
                 self._endpointer.reset()
                 self._bus.publish_threadsafe("voice.listening", {"on": False})
+
+    # ------------------------------------------------------ lecture capture
+    def _flush_lecture_chunk(self, final: bool = False) -> None:
+        """Transcribe the buffered lecture audio and publish it. Non-blocking.
+
+        Chunked rather than streamed: Whisper is far more accurate with ~20s of
+        context than with 1s slices, and a lecture does not need to be live to
+        the second — the notes are what matter.
+        """
+        if not self._lecture_frames:
+            return
+        frames, self._lecture_frames = self._lecture_frames, []
+        self._lecture_samples = 0
+        if not final and len(frames) < 8:      # too short to be speech
+            return
+
+        def _work() -> None:
+            try:
+                import numpy as np
+
+                from . import stt
+
+                pcm = np.concatenate(frames)
+                text, _secs = stt.transcribe_array(pcm)
+                text = (text or "").strip()
+                if len(text) < 2 or text.lower() in _GARBAGE:
+                    return
+                self._bus.publish_threadsafe(
+                    "lecture.audio", {"text": text, "ts": time.time()}
+                )
+            except Exception:
+                log.exception("lecture chunk transcription failed")
+
+        try:
+            self._stt_pool.submit(_work)
+        except Exception:
+            log.exception("could not queue lecture chunk")
+
+    def set_lecture(self, on: bool) -> None:
+        """Start/stop continuous lecture capture."""
+        on = bool(on)
+        if on == self._lecture_on:
+            return
+        if on:
+            self._lecture_frames = []
+            self._lecture_samples = 0
+            if self._standby:
+                self._exit_standby("lecture")
+        else:
+            self._flush_lecture_chunk(final=True)   # don't lose the last words
+        self._lecture_on = on
+        log.info("lecture capture %s", "ON" if on else "OFF")
+        self._bus.publish_threadsafe("lecture.capture", {"on": on})
 
     def _publish_wake(self, score: float) -> None:
         self._state = "listening"
