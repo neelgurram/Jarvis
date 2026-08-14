@@ -31,14 +31,31 @@ _SYSTEM = (
     "SCHEMA:\n"
     '{"name": str, "summary": str,\n'
     ' "parts": [ {"id": str, "name": str, "function": str,\n'
-    '   "shape": one of ["box","cylinder","cone","sphere","torus","tube","capsule"],\n'
+    '   "shape": one of ["box","cylinder","cone","sphere","torus","tube","capsule",\n'
+    '                    "revolve","extrude","taper"],\n'
     '   "size": number[]  (box:[x,y,z]; cylinder/cone/capsule:[r,h];\n'
     '                       sphere:[r]; torus:[majorR,minorR]; tube:[rOuter,rInner,h]),\n'
     '   "pos": [x,y,z], "rot": [x,y,z] (degrees), "color": "#rrggbb",\n'
     '   "group": str } ] }\n\n'
+    "SHAPING — use these instead of stacking boxes wherever the real object has "
+    "a curve or an outline. They are what make a model look like the thing:\n"
+    '  "revolve": size = [[r,y],[r,y],...] — a profile spun around Y. Use for '
+    "ANYTHING round: bottles, domes, vases, nozzles, helmets, wheels, hubs, "
+    "goblets, shells. List the profile bottom to top.\n"
+    '  "extrude": size = [depth, [x,y],[x,y],[x,y],...] — a closed outline given '
+    "thickness. Use for flat shaped things: blades, brackets, fins, plates, "
+    "hooks, arrowheads, name plates, any recognisable outline.\n"
+    '  "taper": size = [rBase, rTip, length, curve 0-1] — a smooth tapering '
+    "sweep. Use for horns, spikes, fangs, tails, claws, tapered nozzles — a "
+    "cone is straight and these are not.\n\n"
     "RULES:\n"
     "- The SILHOUETTE matters most: someone must recognise the object instantly. "
     "Get overall proportions right before adding detail.\n"
+    "- Prefer revolve/extrude/taper over box+cylinder whenever the real thing is "
+    "curved or shaped. A sword blade is an EXTRUDE, not a thin box; a helmet is a "
+    "REVOLVE, not a sphere; a horn is a TAPER, not a cone.\n"
+    "- For a symmetric object, emit BOTH sides as separate parts with mirrored x "
+    "(e.g. left_wing at x=-4 and right_wing at x=+4) so it reads as symmetric.\n"
     "- Units are CENTIMETERS, origin at the model centre, +Y is up. Keep the "
     "whole model inside roughly a 20 cm envelope; scale real objects to fit "
     "(a lighthouse and a pencil both end up ~20 cm).\n"

@@ -296,6 +296,54 @@ function makeGeometry(shape, size) {
       ]);
       return new THREE.TubeGeometry(curve, 40, r, 16, false);
     }
+    // ---- shape-making primitives -------------------------------------
+    // Everything above is a BLOCK. Stacking blocks is why generated models
+    // read as schematic rather than like the object: a bottle, a dome, a
+    // blade, a horn, a hull are all defined by a PROFILE, not by cuboids.
+    // These three cover most real silhouettes with the same spec format.
+    case "revolve":
+    case "lathe": {
+      // size = [[r0,y0], [r1,y1], ...] — a profile spun around Y.
+      // Any bottle, vase, nozzle, dome, goblet, turbine hub.
+      const pts = s
+        .map((p) => new THREE.Vector2(Math.max(0, num(arr(p)[0], 0.1)), num(arr(p)[1], 0)))
+        .filter((v) => Number.isFinite(v.x) && Number.isFinite(v.y));
+      if (pts.length < 2) return null;
+      return new THREE.LatheGeometry(pts, 48);
+    }
+    case "extrude":
+    case "profile": {
+      // size = [depth, [x0,y0], [x1,y1], ...] — a closed outline given
+      // thickness. Blades, brackets, letters, plates, any flat silhouette.
+      const depth = num(s[0], 0.4);
+      const pts = s.slice(1)
+        .map((p) => arr(p))
+        .filter((p) => p.length >= 2)
+        .map((p) => new THREE.Vector2(num(p[0], 0), num(p[1], 0)));
+      if (pts.length < 3) return null;
+      const shapeObj = new THREE.Shape(pts);
+      const g = new THREE.ExtrudeGeometry(shapeObj, {
+        depth, bevelEnabled: true, bevelSize: Math.min(0.08, depth * 0.2),
+        bevelThickness: Math.min(0.08, depth * 0.2), bevelSegments: 2, curveSegments: 24,
+      });
+      g.center();
+      return g;
+    }
+    case "taper":
+    case "horn": {
+      // size = [rBase, rTip, length, curve] — a smoothly tapering sweep.
+      // Horns, fangs, spikes, nozzles, tails: things a cone gets wrong
+      // because a cone is straight and these are not.
+      const r0 = num(s[0], 0.4), r1 = Math.max(0.001, num(s[1], 0.05));
+      const len = num(s[2], 2), bend = num(s[3], 0.3);
+      const prof = [];
+      for (let i = 0; i <= 16; i++) {
+        const t = i / 16;
+        const r = r0 + (r1 - r0) * Math.pow(t, 1 + bend * 2);
+        prof.push(new THREE.Vector2(Math.max(0.001, r), t * len - len / 2));
+      }
+      return new THREE.LatheGeometry(prof, 40);
+    }
     default:
       return null; // unknown → caller skips
   }

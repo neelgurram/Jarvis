@@ -48,7 +48,15 @@ log = logging.getLogger("jarvis.design")
 #   * Units are CENTIMETERS. Origin at the model center. +Y is up.
 #   * Whole model fits inside a ~10-25 cm envelope.
 # ---------------------------------------------------------------------------
-SHAPES = ("box", "cylinder", "cone", "sphere", "torus", "tube", "capsule")
+SHAPES = ("box", "cylinder", "cone", "sphere", "torus", "tube", "capsule",
+          # Shape-making primitives. Stacked blocks are why generated models
+          # read as schematic; a bottle, blade, dome or horn is defined by a
+          # PROFILE, and these carry one (see makeGeometry in design.js).
+          "revolve", "extrude", "taper")
+
+# Shapes whose `size` is a PROFILE (nested [x,y] pairs) rather than a flat
+# list of dimensions — they must not be flattened by the clamp.
+PROFILE_SHAPES = ("revolve", "extrude")
 ANALYSIS_TYPES = ("fluid_launcher", "structural", "container", "mechanism", "generic")
 
 MAX_PARTS = 24
@@ -101,12 +109,46 @@ def _hex_to_int(color, fallback: int = 0x4DE8FF) -> int:
 # ===========================================================================
 # DESIGN SPEC — validation + deterministic fallback
 # ===========================================================================
-def _clamp_size(shape: str, size) -> list[float]:
-    """Coerce a size vector to a sane, shape-appropriate list of cm dimensions."""
+def _clamp_size(shape: str, size):
+    """Coerce a size vector to a sane, shape-appropriate list of cm dimensions.
+
+    Profile shapes (revolve/extrude) carry nested [x,y] pairs; flattening those
+    would turn a bottle outline into a single meaningless number, so they are
+    clamped pair-wise and kept nested.
+    """
     if isinstance(size, (int, float)):
         size = [size]
     if not isinstance(size, (list, tuple)):
         size = []
+
+    if shape in PROFILE_SHAPES:
+        out: list = []
+        for item in size:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                out.append([
+                    _clampf(_num(item[0], 0.0), -_MAX_CM, _MAX_CM),
+                    _clampf(_num(item[1], 0.0), -_MAX_CM, _MAX_CM),
+                ])
+            elif isinstance(item, (int, float)):   # extrude's leading depth
+                out.append(_clampf(abs(_num(item, 0.4)), _MIN_DIM, _MAX_CM))
+        pairs = [v for v in out if isinstance(v, list)]
+        # Too few points to form a profile -> unusable; caller drops the part.
+        need = 3 if shape == "extrude" else 2
+        return out[:64] if len(pairs) >= need else []
+
+    if shape == "taper":
+        # [rBase, rTip, length, curve] — curve is a 0-1 shape factor, NOT a
+        # dimension, so it must not be clamped to the minimum size.
+        v = [_num(x, 0.0) for x in list(size)[:4]]
+        while len(v) < 4:
+            v.append([0.4, 0.05, 2.0, 0.3][len(v)])
+        return [
+            _clampf(abs(v[0]), _MIN_DIM, _MAX_CM),
+            _clampf(abs(v[1]), 0.001, _MAX_CM),
+            _clampf(abs(v[2]), _MIN_DIM, _MAX_CM),
+            _clampf(v[3], 0.0, 1.0),
+        ]
+
     vals = [_clampf(abs(_num(v, 1.0)), _MIN_DIM, _MAX_CM) for v in size]
     # ensure enough components per shape; pad with a reasonable default
     need = {
@@ -148,6 +190,11 @@ def validate_spec(raw: dict) -> dict:
         shape = str(p.get("shape") or "").strip().lower()
         if shape not in SHAPES:
             continue  # whitelist enforcement
+        size = _clamp_size(shape, p.get("size"))
+        if not size:
+            # A profile with too few points cannot form geometry. Drop it here
+            # rather than shipping a part the renderer will silently skip.
+            continue
         pid = str(p.get("id") or "").strip() or f"part{i+1}"
         pid = re.sub(r"[^A-Za-z0-9_\-]+", "_", pid)[:40] or f"part{i+1}"
         base = pid
@@ -161,7 +208,7 @@ def validate_spec(raw: dict) -> dict:
             "name": str(p.get("name") or pid).strip()[:60] or pid,
             "function": str(p.get("function") or "").strip()[:200],
             "shape": shape,
-            "size": _clamp_size(shape, p.get("size")),
+            "size": size,
             "pos": _clamp_vec3(p.get("pos")),
             "rot": _clamp_vec3(p.get("rot")),
             "color": _hex_to_int(p.get("color")),
@@ -205,8 +252,20 @@ def _part_extent(part: dict) -> float:
         half = s[0] + s[1]  # major + minor
     elif shape == "tube":
         half = max(s[0], s[2] / 2.0)  # [r_outer, r_inner, h]
+    elif shape in PROFILE_SHAPES:
+        # size is nested [x,y] pairs (plus a leading depth for extrude): the
+        # extent is the furthest point of the profile from the axis.
+        half = 0.0
+        for item in s:
+            if isinstance(item, (list, tuple)) and len(item) >= 2:
+                half = max(half, abs(_num(item[0], 0.0)), abs(_num(item[1], 0.0)))
+            elif isinstance(item, (int, float)):
+                half = max(half, abs(item) / 2.0)
+        half = half or 1.0
+    elif shape == "taper":
+        half = max(_num(s[0], 0.4), _num(s[2], 2.0) / 2.0)  # [rBase,rTip,len,curve]
     else:
-        half = max(s)
+        half = max((v for v in s if isinstance(v, (int, float))), default=1.0)
     c = max(abs(part["pos"][0]), abs(part["pos"][1]), abs(part["pos"][2]))
     return half + c
 
