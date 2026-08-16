@@ -278,6 +278,80 @@ function buildDust() {
 }
 buildDust();
 
+/* ================= 3b. nebula skydome (SOLAR only) =================
+   A starfield over black leaves the corners dead — the frame reads as an orb
+   on an empty page rather than a window onto a galaxy. This is the dust the
+   stars sit in: three octaves of value noise on the inside of a big sphere,
+   drifting slowly, warm toward the middle of the frame and cold at the edges.
+
+   It is one draw call with no lighting and no depth write, rendered first, so
+   everything else lands on top of it unchanged.                             */
+const NEBULA_VERT = /* glsl */ `
+varying vec3 vDir;
+void main() {
+  vDir = normalize(position);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`;
+
+const NEBULA_FRAG = /* glsl */ `
+uniform float uTime;
+uniform vec3  uWarm;
+uniform vec3  uCool;
+uniform float uGain;
+varying vec3 vDir;
+
+float hash(vec3 p) {
+  return fract(sin(dot(p, vec3(127.1, 311.7, 74.7))) * 43758.5453);
+}
+float vnoise(vec3 p) {
+  vec3 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
+        mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
+    mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
+        mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y), f.z);
+}
+void main() {
+  vec3 d = vDir;
+  float t = uTime * 0.012;
+  // Three octaves is the floor for something that reads as cloud rather than
+  // as noise; a fourth costs more than it shows at this brightness.
+  float n = vnoise(d * 2.1 + vec3(t, 0.0, 0.0)) * 0.55
+          + vnoise(d * 4.7 - vec3(0.0, t, 0.0)) * 0.30
+          + vnoise(d * 9.3 + vec3(0.0, 0.0, t)) * 0.15;
+  n = smoothstep(0.44, 0.95, n);
+
+  // Warm core, cold rim — the same falloff the vignette used to fake, but as
+  // light rather than as darkness, so the corners still carry colour.
+  float centre = pow(max(0.0, d.z * -1.0) * 0.5 + 0.5, 1.4);
+  vec3 col = mix(uCool, uWarm, centre * 0.85);
+
+  gl_FragColor = vec4(col * n * uGain, 1.0);
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}`;
+
+const nebulaUniforms = {
+  uTime: { value: 0 },
+  uWarm: { value: new THREE.Color(T.glow).multiplyScalar(1.0) },
+  uCool: { value: new THREE.Color(T.grid).multiplyScalar(1.0) },
+  uGain: { value: T.starCount > 3000 ? 0.19 : 0.0 },
+};
+const nebula = new THREE.Mesh(
+  new THREE.SphereGeometry(90, 32, 24),
+  new THREE.ShaderMaterial({
+    uniforms: nebulaUniforms,
+    vertexShader: NEBULA_VERT, fragmentShader: NEBULA_FRAG,
+    side: THREE.BackSide, depthWrite: false, depthTest: false,
+    blending: THREE.AdditiveBlending, transparent: true,
+  }),
+);
+nebula.renderOrder = -100;
+nebula.frustumCulled = false;
+nebula.visible = nebulaUniforms.uGain.value > 0;
+scene.add(nebula);
+
 /* ================= 4. vignette (DOM, every tier) ================= */
 (function vignette() {
   if (document.getElementById("stage-vignette")) return;
@@ -288,7 +362,7 @@ buildDust();
   el.style.cssText = "position:fixed;inset:0;z-index:2;pointer-events:none";
   el.style.background =
     "radial-gradient(ellipse 78% 68% at 50% 44%, rgba(1,4,10,0) 0%," +
-    "rgba(1,4,10,0.16) 58%, rgba(1,4,10,0.5) 82%, rgba(1,4,10,0.72) 100%)";
+    "rgba(1,4,10,0.06) 62%, rgba(1,4,10,0.22) 86%, rgba(1,4,10,0.38) 100%)";
   document.body.appendChild(el);
 })();
 
@@ -339,6 +413,7 @@ onFrame((dt, t) => {
   floorUniforms.uTime.value = t;
   coneUniforms.uTime.value = t;
   dustUniforms.uTime.value = t;
+  nebulaUniforms.uTime.value = t;
 
   // gl_PointSize is in device pixels — keep motes the same apparent size at any
   // DPR / window height. Only recomputed when the buffer actually changes.
@@ -387,12 +462,15 @@ function buildStars() {
     const u = Math.random() * 2 - 1;
     const th = Math.random() * Math.PI * 2;
     const r = Math.sqrt(Math.max(0, 1 - u * u));
-    const R = 46 + Math.random() * 14;
+    // Several depths, and much closer than before: one distant shell reads as
+    // a flat backdrop, whereas layered stars give the screen actual depth and
+    // sell "you are inside this" rather than "there is a picture behind it".
+    const R = 14 + Math.pow(Math.random(), 0.7) * 44;
     pos[i * 3] = Math.cos(th) * r * R;
-    pos[i * 3 + 1] = Math.abs(u) * R * 0.72 - 4;   // biased above the horizon
+    pos[i * 3 + 1] = u * R * 0.85;                 // all around, not just above
     pos[i * 3 + 2] = Math.sin(th) * r * R;
     seed[i] = Math.random() * 6.283;
-    size[i] = 0.6 + Math.random() * Math.random() * 2.6; // mostly small, a few bright
+    size[i] = 0.7 + Math.random() * Math.random() * 3.4; // mostly small, a few bright
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));

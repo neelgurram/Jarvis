@@ -362,12 +362,15 @@ varying vec3 vNormal;
 varying vec3 vView;
 void main() {
   float sweep = fract(vUv.x * uHeads - uTime * uSpeed + uPhase);
-  float head = pow(1.0 - sweep, 5.0);          // bright leading edge
-  float tail = pow(1.0 - sweep, 1.6) * 0.35;   // smeared trail behind it
-  float band = 0.16 + head * 1.0 + tail;
+  // A tighter, dimmer head. At gain 1.0 the comet crest drove the colour past
+  // 1.0 on every channel and clipped to flat white — a white streak across a
+  // gold orb. Keeping the crest under the clip point is what preserves the hue.
+  float head = pow(1.0 - sweep, 6.0) * 0.55;   // bright leading edge
+  float tail = pow(1.0 - sweep, 1.6) * 0.28;   // smeared trail behind it
+  float band = 0.14 + head + tail;
 
   float rim = pow(1.0 - abs(dot(normalize(vNormal), normalize(vView))), 1.5);
-  vec3 col = mix(uColor, uAccent, head * 0.65) * (0.42 + band * 0.55 + rim * 0.20);
+  vec3 col = mix(uColor, uAccent, head * 0.5) * (0.38 + band * 0.44 + rim * 0.16);
 
   float a = uOpacity * band * (0.55 + uGlow * 0.45 + uLevel * 0.35 + uPulse * 0.5);
   gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));

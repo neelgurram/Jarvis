@@ -30,16 +30,16 @@ const THEMES = {
     glow: 0xff9a2e,           // floor pool
     star: 0xffd9a0,           // starfield
     fog: 0x060301,            // backdrop — near black, faintly warm
-    starCount: 1400,
+    starCount: 5200,   // the screen should read as deep space, not a few dots
     hot: 0xfff6e2,        // white-hot centre
-    floor: 0.26,          // deep space: the plate is a hint, not an instrument
+    floor: 0.10,          // deep space has no floor; a whisper of one only
     // NEBULA: the reference is not a smooth ball. It is a granular cloud of
     // glowing embers with three bright orbital loops through it and a white
     // point at the centre — an atom drawn as a star cluster.
     orbStyle: "nebula",
     ringColor: 0xffd76a,  // loops read BRIGHTER than the cloud they cross
     cloudColor: 0xff7a14,
-    cloudDensity: 4.0,    // x the base particle budget
+    cloudDensity: 6.0,    // x the base particle budget
   },
   ice: {
     name: "ICE",
@@ -54,7 +54,7 @@ const THEMES = {
     glow: 0x4de8ff,
     star: 0xbff4ff,
     fog: 0x04101f,
-    starCount: 700,
+    starCount: 1600,
     hot: 0xeafcff,
     floor: 0.55,
     orbStyle: "sphere",   // the original: a solid lit ball

@@ -46,8 +46,14 @@ const DEEP_ACCENT = new THREE.Color(T.deepAccent);
 const ORDER = ["idle", "listening", "thinking", "speaking"];
 
 const group = new THREE.Group();
-const HOME = new THREE.Vector3(0, 2.45, -2.2);
+// AMBIENT is the resting state and it is the whole screen: the orb sits
+// centred and close, filling the view like a sun you are floating in front of.
+// It only becomes a small object in the corner once you ask for something —
+// then SENTINEL takes over and the stage belongs to what you asked for.
+const HOME = new THREE.Vector3(0, 1.45, 1.6);
 const SENTINEL = new THREE.Vector3(-3.4, 2.8, -2.6);
+const AMBIENT_SCALE = 1.62;   // idle: fills the frame, orbitals still whole
+const BUSY_SCALE = 0.55;      // something is up: get out of the way
 group.position.copy(HOME);
 scene.add(group);
 
@@ -132,7 +138,7 @@ function buildCorona() {
   corona = new THREE.Points(geo, new THREE.ShaderMaterial({
     // A thin sparkle skirt only — dialled right down so it never fuzzes the
     // sphere's silhouette (that haze is what stopped it reading as a ball).
-    uniforms: { ...U, uSize: { value: nebula ? 2.6 : 1.25 } },
+    uniforms: { ...U, uSize: { value: nebula ? 3.4 : 1.25 } },
     vertexShader: CORONA_VERT, fragmentShader: CORONA_FRAG,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
@@ -154,7 +160,7 @@ function ring(radius, tube, tiltX, tiltZ, opacity, speed, phase, heads) {
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
     side: THREE.DoubleSide,
   });
-  const r = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 8, 128), mat);
+  const r = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 6, 160), mat);
   r.rotation.set(tiltX, 0, tiltZ);
   r.renderOrder = 1;
   group.add(r);
@@ -165,9 +171,14 @@ function ring(radius, tube, tiltX, tiltZ, opacity, speed, phase, heads) {
 // vanished against the halo; these are the strongest shape cue the orb has,
 // so they are bold enough to actually read as orbits around a core.
 const NEB = T.orbStyle === "nebula";
-const RING_R = NEB ? 1.16 : 1.06;
-const RING_T = NEB ? 0.030 : 0.016;   // the loops are the strongest shape cue
-const RING_O = NEB ? 1.25 : 0.85;
+const RING_R = NEB ? 1.22 : 1.06;
+// Tube thickness and opacity are the whole difference between "glowing orbital
+// filament" and "plastic hula hoop". Additive blending compounds: at opacity
+// 1.25 a 3 cm tube stacked its own far side onto its near side and clipped to
+// flat white. Thin and translucent lets the ember cloud show THROUGH the ring,
+// which is what makes it read as light rather than a solid object.
+const RING_T = NEB ? 0.011 : 0.016;
+const RING_O = NEB ? 0.50 : 0.85;
 const rings = [
   ring(RING_R, RING_T,        Math.PI / 2, 0,                 RING_O,        0.26, 0.00, 1),
   ring(RING_R, RING_T * 0.9,  Math.PI / 2, Math.PI / 3,       RING_O * 0.9, -0.21, 0.37, 1),
@@ -232,6 +243,9 @@ const barMat = new THREE.MeshBasicMaterial({
 const bars = new THREE.InstancedMesh(barGeo, barMat, BAR_COUNT);
 bars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 bars.frustumCulled = false;
+// The FFT equator reads as a jagged band slicing the cloud in half at ambient
+// scale — the reference has no such ring, only the cloud and the orbitals.
+bars.visible = !NEB;
 group.add(bars);
 {
   // static per-bar tint: warm at the bass end, cool at the treble end. Set once
@@ -270,7 +284,7 @@ const sTre = new Spring(0, 190, 22);
 const sEnergy = new Spring(STATES.idle.energy, 40, 12);
 const sGlow = new Spring(STATES.idle.glow, 40, 12);
 const sRing = new Spring(STATES.idle.ring, 40, 12);
-const sScale = new Spring(1, 60, 14);
+const sScale = new Spring(AMBIENT_SCALE, 60, 14);
 const sWeight = ORDER.map((s, i) => new Spring(i === 0 ? 1 : 0, 55, 14));
 const posSpring = {
   x: new Spring(HOME.x, 40, 12), y: new Spring(HOME.y, 40, 12), z: new Spring(HOME.z, 40, 12),
@@ -391,10 +405,19 @@ export function setSentinel(on) {
   posSpring.x.target = p.x;
   posSpring.y.target = p.y;
   posSpring.z.target = p.z;
-  sScale.target = on ? 0.55 : 1;
+  sScale.target = on ? BUSY_SCALE : AMBIENT_SCALE;
 }
-JBus.on("hologram.load", () => setSentinel(true));
+// ANYTHING taking the stage sends the orb aside — a hologram, a generated
+// model, a molecule, a simulation, a panel. Previously only hologram.load did,
+// so asking for a design or a physics run left a giant orb sitting on top of
+// the thing you actually wanted to look at.
+for (const t of ["hologram.load", "design.model", "molsim.show", "sim.impact",
+                 "sim.scenario", "scenario.result", "ui.open"]) {
+  JBus.on(t, () => setSentinel(true));
+}
 JBus.on("hologram.closed", () => setSentinel(false));
+// "Clear the screen" / everything closed -> the universe comes back.
+JBus.on("ui.ambient", () => setSentinel(false));
 
 /* ---------- interactions ---------- */
 addEventListener("click", (e) => {

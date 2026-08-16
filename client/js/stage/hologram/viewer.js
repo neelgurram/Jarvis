@@ -170,8 +170,17 @@ function snapModelRot() {
 }
 
 /* ---------- load / close ---------- */
+// What the user last ASKED for, set synchronously. `current` is only set after
+// the model registry resolves, so anything that tested `current` to decide
+// whether a projection was wanted raced a load that was already in flight and
+// stamped its own default over the requested object. Ask beats arrival.
+let requested = null;
+
 async function load(id, opts = {}) {
+  requested = id;
   await modelsReady;
+  if (requested !== id) return;   // superseded while we waited
+
   const def = MODELS.get(id);
   if (!def) {
     window.toast?.("warn", `No hologram model for "${id}" yet.`);
@@ -223,6 +232,7 @@ function clearModel() {
 
 function closeViewer() {
   clearModel();
+  requested = null;          // nothing is wanted now — the panel default is free again
   root.visible = false;
   lookTarget.set(0, 1.15, 0);
   JBus.emitLocal("hologram.closed", {});
@@ -939,7 +949,7 @@ window.Panels?.register({
     body.querySelector("#holo-close").onclick = () => window.Panels.close("hologram");
   },
   onOpen() {
-    if (!current) modelsReady.then(() => { if (!current && MODELS.size) load(MODELS.has("pc") ? "pc" : [...MODELS.keys()][0]); });
+    if (!requested) modelsReady.then(() => { if (!requested && MODELS.size) load(MODELS.has("pc") ? "pc" : [...MODELS.keys()][0]); });
   },
   onClose: closeViewer,
 });

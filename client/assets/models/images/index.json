@@ -17,6 +17,15 @@
       "height": 428,
       "bg_removed": true,
       "v": 1786917563
+    },
+    {
+      "id": "ambient",
+      "name": "Ambient",
+      "file": "ambient.png",
+      "width": 614,
+      "height": 349,
+      "bg_removed": true,
+      "v": 1786918535
     }
   ]
 }
