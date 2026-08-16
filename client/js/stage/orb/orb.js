@@ -77,6 +77,10 @@ const core = new THREE.Mesh(
   })
 );
 core.renderOrder = 2;
+// NEBULA has no solid body: the object IS the ember cloud, with only a hot
+// point where the nucleus sits. A full 0.46 sphere here reads as a ball with
+// dust around it — which is precisely what the reference is not.
+if (T.orbStyle === "nebula") core.scale.setScalar(0.30);
 group.add(core);
 
 /* ---------- layer 2: filament shell ----------
@@ -104,17 +108,21 @@ function buildCorona() {
     corona.geometry.dispose();
     corona.material.dispose();
   }
-  const n = Quality.params.orbParticles;
+  const nebula = T.orbStyle === "nebula";
+  const n = Math.round(Quality.params.orbParticles * (T.cloudDensity || 1));
   const geo = new THREE.BufferGeometry();
   const pos = new Float32Array(n * 3);
   const seed = new Float32Array(n);
   const v = new THREE.Vector3();
   for (let i = 0; i < n; i++) {
-    // biased toward the inner shell so the cloud has a dense skirt and a haze
-    const r = 0.60 + Math.pow(Math.random(), 2.2) * 0.46;
+    // NEBULA: a filled granular ball — embers throughout the volume, densest
+    // toward the middle, so it reads as a star cluster rather than a shell.
+    // SPHERE: the original thin skirt hugging the surface.
+    const r = nebula
+      ? 0.16 + Math.pow(Math.random(), 0.62) * 0.92
+      : 0.60 + Math.pow(Math.random(), 2.2) * 0.46;
     v.randomDirection().multiplyScalar(r);
-    // flatten slightly: an equatorial bias reads as a body with an axis
-    v.y *= 0.82;
+    if (!nebula) v.y *= 0.82;   // equatorial bias reads as a body with an axis
     pos.set([v.x, v.y, v.z], i * 3);
     seed[i] = Math.random() * 100;
   }
@@ -124,12 +132,13 @@ function buildCorona() {
   corona = new THREE.Points(geo, new THREE.ShaderMaterial({
     // A thin sparkle skirt only — dialled right down so it never fuzzes the
     // sphere's silhouette (that haze is what stopped it reading as a ball).
-    uniforms: { ...U, uSize: { value: 1.25 } },
+    uniforms: { ...U, uSize: { value: nebula ? 2.6 : 1.25 } },
     vertexShader: CORONA_VERT, fragmentShader: CORONA_FRAG,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
   }));
   corona.renderOrder = 4;
-  corona.visible = false;   // sparkle cloud off — it hazed the silhouette
+  // In NEBULA this cloud IS the object; in SPHERE it only hazed the silhouette.
+  corona.visible = nebula;
   group.add(corona);
 }
 
@@ -155,13 +164,14 @@ function ring(radius, tube, tiltX, tiltZ, opacity, speed, phase, heads) {
 // silhouette. The old rings were hairlines (tube 0.004 at 40% opacity) that
 // vanished against the halo; these are the strongest shape cue the orb has,
 // so they are bold enough to actually read as orbits around a core.
-const RING_R = 1.06;
+const NEB = T.orbStyle === "nebula";
+const RING_R = NEB ? 1.16 : 1.06;
+const RING_T = NEB ? 0.030 : 0.016;   // the loops are the strongest shape cue
+const RING_O = NEB ? 1.25 : 0.85;
 const rings = [
-  ring(RING_R,        0.016, Math.PI / 2, 0,               0.85, 0.26, 0.00, 1),
-  ring(RING_R,        0.014, Math.PI / 2, Math.PI / 3,     0.72, -0.21, 0.37, 2),
-  ring(RING_R,        0.014, Math.PI / 2, (2 * Math.PI) / 3, 0.72, 0.23, 0.71, 1),
-  // one lazy off-axis band so it never looks like a flat 2D badge
-  ring(RING_R * 1.22, 0.007, 0.42, Math.PI / 2.6,          0.34, 0.15, 0.5, 1),
+  ring(RING_R, RING_T,        Math.PI / 2, 0,                 RING_O,        0.26, 0.00, 1),
+  ring(RING_R, RING_T * 0.9,  Math.PI / 2, Math.PI / 3,       RING_O * 0.9, -0.21, 0.37, 1),
+  ring(RING_R, RING_T * 0.9,  Math.PI / 2, (2 * Math.PI) / 3, RING_O * 0.9,  0.23, 0.71, 1),
 ];
 
 /* ---------- layer 5: ground contact pool ----------
@@ -206,8 +216,10 @@ function glowLayer(size, width, gain, order) {
 // Tightened deliberately. At 6.4 the atmosphere was a wash that swallowed the
 // orbital rings entirely — the orb read as a featureless bright ball. Pulling
 // it in lets the core stay hot while the structure around it survives.
-const glowAtmos = glowLayer(3.6, 2.1, 0.42, -3);
-const glowCore  = glowLayer(1.9, 3.0, 0.90, -2);
+// NEBULA keeps only a tight bloom on the nucleus: a wide halo would flatten
+// the ember cloud into a smooth blob, which is the exact failure mode here.
+const glowAtmos = glowLayer(NEB ? 2.6 : 3.6, NEB ? 2.6 : 2.1, NEB ? 0.24 : 0.42, -3);
+const glowCore  = glowLayer(NEB ? 0.9 : 1.9, 3.0, NEB ? 0.80 : 0.90, -2);
 
 /* ---------- equator: 64 radial FFT bars ---------- */
 const BAR_COUNT = 64;

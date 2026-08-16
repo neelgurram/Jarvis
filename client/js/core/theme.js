@@ -17,10 +17,13 @@ const THEMES = {
     name: "SOLAR",
     // orb states: core colour, hot accent, how much it churns, halo, ring speed
     states: {
-      idle:      { color: 0xff8a1e, accent: 0xffd89a, energy: 0.20, glow: 0.52, ring: 1.0 },
-      listening: { color: 0xffb43c, accent: 0xfff0cc, energy: 0.48, glow: 0.78, ring: 1.6 },
-      thinking:  { color: 0xff6a12, accent: 0xffe08a, energy: 1.00, glow: 0.90, ring: 3.2 },
-      speaking:  { color: 0xffa02a, accent: 0xfffbe8, energy: 0.72, glow: 1.10, ring: 2.1 },
+      // Hot and saturated: the reference is a furnace, not a lamp. Glow runs
+      // high because the ember cloud is thousands of small additive points —
+      // individually dim, so the sum has to be driven hard to read as fire.
+      idle:      { color: 0xff7a10, accent: 0xffd070, energy: 0.34, glow: 1.05, ring: 1.0 },
+      listening: { color: 0xffa828, accent: 0xfff0cc, energy: 0.55, glow: 1.25, ring: 1.6 },
+      thinking:  { color: 0xff5a08, accent: 0xffc850, energy: 1.00, glow: 1.40, ring: 3.2 },
+      speaking:  { color: 0xff9418, accent: 0xfffbe8, energy: 0.80, glow: 1.55, ring: 2.1 },
     },
     deepAccent: 0xff4d2a,     // deep-tier tint
     grid: 0x8a4a12,           // floor structure
@@ -30,6 +33,13 @@ const THEMES = {
     starCount: 1400,
     hot: 0xfff6e2,        // white-hot centre
     floor: 0.26,          // deep space: the plate is a hint, not an instrument
+    // NEBULA: the reference is not a smooth ball. It is a granular cloud of
+    // glowing embers with three bright orbital loops through it and a white
+    // point at the centre — an atom drawn as a star cluster.
+    orbStyle: "nebula",
+    ringColor: 0xffd76a,  // loops read BRIGHTER than the cloud they cross
+    cloudColor: 0xff7a14,
+    cloudDensity: 4.0,    // x the base particle budget
   },
   ice: {
     name: "ICE",
@@ -47,6 +57,10 @@ const THEMES = {
     starCount: 700,
     hot: 0xeafcff,
     floor: 0.55,
+    orbStyle: "sphere",   // the original: a solid lit ball
+    ringColor: 0x7cebff,
+    cloudColor: 0x4de8ff,
+    cloudDensity: 1.0,
   },
 };
 
