@@ -125,3 +125,42 @@ body.q-med { --glass-blur: blur(9px) saturate(1.15); --tilt-max: 2.6deg; --depth
 @media (prefers-reduced-motion: reduce) {
   :root { --tilt-max: 0deg; --depth-back: 0px; --t-slow: 0.01s; }
 }
+
+/* ============================ SOLAR THEME ============================
+   The reference look: a fiery amber core on a deep starfield — arc-reactor
+   palette rather than hologram-blue. Only the HUES move; every alpha stop,
+   spacing and type rule is shared, so both themes stay one design language.
+   Set on <html data-theme="solar"> by core/theme.js. */
+:root[data-theme="solar"] {
+  --bg-void: #050201;
+  --bg-0: #080401;
+  --bg-1: #0e0703;
+  --bg-2: #170c04;
+
+  --cyan-100: #fff6e2;   /* white-hot */
+  --cyan-200: #ffe3ac;
+  --cyan-300: #ffc46a;
+  --cyan-400: #ff9a2e;   /* primary */
+  --cyan-500: #d1701a;
+  --cyan-600: #8a4a12;
+  --cyan-700: #4d280a;
+
+  --green: #9dff6b;      /* listening reads warm-lime, not mint */
+  --amber: #ffd166;
+  --red: #ff5237;
+  --violet: #ff7a3d;     /* deep tier: hotter orange, not purple */
+
+  --a-glow: rgba(255, 154, 46, 0.55);
+  --a-border: rgba(255, 154, 46, 0.30);
+  --a-border-strong: rgba(255, 154, 46, 0.55);
+  --a-fill: rgba(255, 154, 46, 0.10);
+  --a-faint: rgba(255, 154, 46, 0.05);
+  --a-hairline: rgba(255, 154, 46, 0.16);
+
+  --text: #ffeed6;
+  --text-dim: #d0a479;
+  --text-mute: #9a7452;
+
+  --glass: linear-gradient(180deg, rgba(38, 19, 6, 0.78), rgba(14, 7, 3, 0.88));
+  --glass-flat: rgba(24, 12, 5, 0.84);
+}

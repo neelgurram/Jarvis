@@ -15,6 +15,7 @@
 // nothing floats disconnected from the backdrop.
 
 import * as THREE from "three";
+import { T, onTheme } from "../core/theme.js";
 import { Quality } from "../core/quality.js";
 import { scene, onFrame, renderer, STAGE_FOG } from "./stage.js";
 
@@ -25,8 +26,8 @@ const HOLO_DISPLAY = document.body.classList.contains("holo-display");
    and molecule pedestals both sit inside the light. Consumers can nudge it. */
 const FOCUS = HOLO_DISPLAY ? { x: 0.0, z: 0.45 } : { x: 0.85, z: 0.3 };
 
-const C_GRID = new THREE.Color(0x1fa8c9);
-const C_GLOW = new THREE.Color(0x4de8ff);
+const C_GRID = new THREE.Color(T.grid);
+const C_GLOW = new THREE.Color(T.glow);
 
 /* ================= 1. floor plate ================= */
 const floorUniforms = {
@@ -292,8 +293,11 @@ buildDust();
 })();
 
 /* ================= public knobs ================= */
-let strengthTarget = 0.55;
-let strength = 0.55;
+// SOLAR wants deep space, not a lit studio: the floor is a faint suggestion
+// under the orb rather than a bright instrument plate competing with the stars.
+const BASE_STRENGTH = T.floor ?? 0.55;
+let strengthTarget = BASE_STRENGTH;
+let strength = BASE_STRENGTH;
 const focusTarget = new THREE.Vector2(FOCUS.x, FOCUS.z);
 
 /** Move the projection pool + cone (world XZ). Eased, never snaps. */
@@ -359,4 +363,98 @@ onFrame((dt, t) => {
 Quality.onChange(() => {
   buildDust();
   lastPixH = -1;
+});
+
+/* ================= 4. starfield =================
+   A deep field behind everything on a large shell, so the orb reads as
+   suspended in space rather than parked in a lit studio — the single biggest
+   difference between the two looks. Points rather than a texture: no asset to
+   ship, and every star twinkles on the GPU for free. */
+let starField = null;
+
+function buildStars() {
+  if (starField) {
+    scene.remove(starField);
+    starField.geometry.dispose();
+    starField.material.dispose();
+    starField = null;
+  }
+  const n = Math.round((T.starCount || 900) * (Quality.tier === "LOW" ? 0.45 : 1));
+  const pos = new Float32Array(n * 3);
+  const seed = new Float32Array(n);
+  const size = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const u = Math.random() * 2 - 1;
+    const th = Math.random() * Math.PI * 2;
+    const r = Math.sqrt(Math.max(0, 1 - u * u));
+    const R = 46 + Math.random() * 14;
+    pos[i * 3] = Math.cos(th) * r * R;
+    pos[i * 3 + 1] = Math.abs(u) * R * 0.72 - 4;   // biased above the horizon
+    pos[i * 3 + 2] = Math.sin(th) * r * R;
+    seed[i] = Math.random() * 6.283;
+    size[i] = 0.6 + Math.random() * Math.random() * 2.6; // mostly small, a few bright
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
+  geo.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(T.star) },
+      uPix: { value: 900 },
+    },
+    vertexShader: `
+      attribute float aSeed;
+      attribute float aSize;
+      uniform float uTime;
+      uniform float uPix;
+      varying float vTw;
+      void main() {
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vTw = 0.55 + 0.45 * sin(uTime * 0.6 + aSeed * 3.1);
+        gl_PointSize = aSize * uPix * 0.0016;
+        gl_Position = projectionMatrix * mv;
+      }`,
+    fragmentShader: `
+      uniform vec3 uColor;
+      varying float vTw;
+      void main() {
+        vec2 d = gl_PointCoord - 0.5;
+        float r = length(d);
+        if (r > 0.5) discard;
+        float a = smoothstep(0.5, 0.0, r);
+        a *= a * vTw;
+        gl_FragColor = vec4(uColor * (0.7 + vTw * 0.6), a);
+      }`,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    fog: false,          // stars are infinitely far: fog must not eat them
+  });
+
+  starField = new THREE.Points(geo, mat);
+  starField.frustumCulled = false;
+  starField.renderOrder = -10;
+  scene.add(starField);
+}
+
+buildStars();
+
+onFrame((dt, t) => {
+  if (!starField) return;
+  starField.material.uniforms.uTime.value = t;
+  starField.material.uniforms.uPix.value = renderer.domElement.height;
+  starField.rotation.y = t * 0.004;   // barely-there drift
+});
+
+onTheme((th) => {
+  C_GRID.set(th.grid);
+  C_GLOW.set(th.glow);
+  floorUniforms.uGrid.value.set(th.grid);
+  floorUniforms.uGlow.value.set(th.glow);
+  coneUniforms.uColor.value.set(th.glow);
+  scene.fog?.color.set(th.fog);
+  buildStars();
 });

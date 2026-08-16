@@ -19,6 +19,7 @@
 //   and roll off to a hot white core instead of clipping into neon mush.
 
 import * as THREE from "three";
+import { T } from "../core/theme.js";
 import { Quality } from "../core/quality.js";
 
 const canvas = document.getElementById("stage-canvas");
@@ -39,7 +40,7 @@ export const scene = new THREE.Scene();
    instead of hanging in the void. On ADDITIVE materials three's fog multiplies
    the glow down toward this (near-black) colour, so additive layers fade out
    rather than washing out. Custom shaders replicate it via stageDepthFade(). */
-export const STAGE_FOG = { color: 0x04101f, near: 9.5, far: 34.0 };
+export const STAGE_FOG = { color: T.fog, near: 9.5, far: 34.0 };
 scene.fog = new THREE.Fog(STAGE_FOG.color, STAGE_FOG.near, STAGE_FOG.far);
 
 export const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 120);

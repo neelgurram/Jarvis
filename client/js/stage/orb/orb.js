@@ -25,6 +25,7 @@
 
 import * as THREE from "three";
 import { JBus } from "../../core/bus.js";
+import { T, onTheme } from "../../core/theme.js";
 import { Quality } from "../../core/quality.js";
 import { Spring } from "../../core/spring.js";
 import { scene, camera, onFrame, raycast } from "../stage.js";
@@ -38,13 +39,10 @@ import {
    Two colours per state: the body colour and a hotter accent that lives in the
    caustic veins, the particle cores and the ground pool. The accent is what
    keeps the orb from reading as one flat hue. */
-const STATES = {
-  idle:      { color: 0x4de8ff, accent: 0xbff4ff, energy: 0.14, glow: 0.42, ring: 1.0 },
-  listening: { color: 0x58ffb1, accent: 0xd8ffe8, energy: 0.42, glow: 0.70, ring: 1.5 },
-  thinking:  { color: 0x4de8ff, accent: 0x9d7cff, energy: 0.95, glow: 0.82, ring: 3.2 },
-  speaking:  { color: 0x7cebff, accent: 0xfff0c8, energy: 0.66, glow: 1.00, ring: 2.0 },
-};
-const DEEP_ACCENT = new THREE.Color(0xc08cff);
+// Read through T so a theme switch takes effect immediately — capturing
+// T.states once would freeze the orb on whatever palette booted.
+const STATES = new Proxy({}, { get: (_t, k) => T.states[k] });
+const DEEP_ACCENT = new THREE.Color(T.deepAccent);
 const ORDER = ["idle", "listening", "thinking", "speaking"];
 
 const group = new THREE.Group();
@@ -153,10 +151,17 @@ function ring(radius, tube, tiltX, tiltZ, opacity, speed, phase, heads) {
   group.add(r);
   return r;
 }
+// THREE INTERLOCKING ORBITALS, 60 degrees apart — the arc-reactor/atom
+// silhouette. The old rings were hairlines (tube 0.004 at 40% opacity) that
+// vanished against the halo; these are the strongest shape cue the orb has,
+// so they are bold enough to actually read as orbits around a core.
+const RING_R = 1.06;
 const rings = [
-  ring(1.00, 0.0065, Math.PI / 2.2, 0.30, 0.55, 0.28, 0.0, 1),
-  ring(1.14, 0.0045, Math.PI / 1.7, -0.50, 0.40, -0.19, 0.37, 2),
-  ring(0.88, 0.0040, 0.40, Math.PI / 2.6, 0.44, 0.24, 0.71, 1),
+  ring(RING_R,        0.016, Math.PI / 2, 0,               0.85, 0.26, 0.00, 1),
+  ring(RING_R,        0.014, Math.PI / 2, Math.PI / 3,     0.72, -0.21, 0.37, 2),
+  ring(RING_R,        0.014, Math.PI / 2, (2 * Math.PI) / 3, 0.72, 0.23, 0.71, 1),
+  // one lazy off-axis band so it never looks like a flat 2D badge
+  ring(RING_R * 1.22, 0.007, 0.42, Math.PI / 2.6,          0.34, 0.15, 0.5, 1),
 ];
 
 /* ---------- layer 5: ground contact pool ----------
@@ -198,8 +203,11 @@ function glowLayer(size, width, gain, order) {
   return m;
 }
 // atmosphere (wide, soft) behind everything; core-glow (tight, bright) under the body
-const glowAtmos = glowLayer(6.4, 1.7, 0.60, -3);
-const glowCore  = glowLayer(2.6, 2.9, 1.00, -2);
+// Tightened deliberately. At 6.4 the atmosphere was a wash that swallowed the
+// orbital rings entirely — the orb read as a featureless bright ball. Pulling
+// it in lets the core stay hot while the structure around it survives.
+const glowAtmos = glowLayer(3.6, 2.1, 0.42, -3);
+const glowCore  = glowLayer(1.9, 3.0, 0.90, -2);
 
 /* ---------- equator: 64 radial FFT bars ---------- */
 const BAR_COUNT = 64;
@@ -278,6 +286,16 @@ export function setState(s) {
   ORDER.forEach((name, i) => { sWeight[i].target = name === s ? 1 : 0; });
 }
 export function getState() { return state; }
+
+// Repaint on a theme switch. DEEP_ACCENT is a captured colour and the springs
+// still hold the old palette's targets, so re-apply the current state rather
+// than leaving the orb the old hue until the next voice event.
+onTheme(() => {
+  DEEP_ACCENT.set(T.deepAccent);
+  const s = state;
+  state = null;
+  setState(s);
+});
 
 /** Transient kick: a word landing, a barge-in, a manual poke. 0..1-ish. */
 export function pulse(strength = 1) {

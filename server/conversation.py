@@ -171,6 +171,25 @@ async def on_chat_user(topic: str, data) -> None:
         )
         return
 
+    # Look/theme switch by voice.
+    thm = re.search(
+        r"\b(?:switch|change|set|go)\s+(?:to\s+)?(?:the\s+)?"
+        r"(?P<name>solar|ultron|amber|orange|gold|ice|cyan|blue|original)"
+        r"(?:\s+(?:theme|look|mode|colou?rs?))?\b"
+        r"|\b(?:theme|look)\s+(?P<name2>solar|ultron|amber|orange|gold|ice|cyan|blue)\b",
+        text, re.I,
+    )
+    if thm:
+        raw = (thm.group("name") or thm.group("name2") or "").lower()
+        name = "ice" if raw in ("ice", "cyan", "blue", "original") else "solar"
+        await bus.publish("ui.theme", {"name": name})
+        reply = f"{'Solar' if name == 'solar' else 'Ice'} it is, sir."
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "system"})
+        return
+
     # CLASS ASSISTANT by voice — you are in a lecture and your hands are busy.
     # Deliberately deterministic and above the brain: "stop taking notes" must
     # stop recording instantly, never become a conversation about stopping.
