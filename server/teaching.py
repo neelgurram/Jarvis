@@ -21,6 +21,7 @@ touching conversation.py.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -35,33 +36,114 @@ MAX_TAKEAWAYS = 6
 MAX_STEPS = 6
 MAX_NODES = 8
 MAX_EDGES = 12
+# Above this many concepts a two-line box cannot be given enough
+# vertical clearance, and they render as one-line rows instead.
+CONCEPT_BOX_LIMIT = 4
+# How the board's 0-100 space maps to rendered text, measured off the client:
+# a 52-character step in a 24-unit column renders as two lines, so about 1.05
+# characters per horizontal unit. One line of body text is ~3.1 units tall.
+# Erring high here is what let takeaways wrap to three lines in a two-line
+# budget, so the estimate is deliberately conservative.
+CHARS_PER_UNIT = 1.05
+LINE_UNITS = 3.5
+
+
+def _trim(text: str, cap: int) -> str:
+    """Shorten to `cap` on a word boundary. Trimming a few words is a normal
+    whiteboard compromise; letting the row run into the one below it is not."""
+    text = str(text or "")
+    if len(text) <= cap:
+        return text
+    cut = text[:cap].rstrip()
+    space = cut.rfind(" ")
+    if space > cap * 0.6:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:.") + "..."
+
+
+# ---- lesson pacing ---------------------------------------------------------
+# A beat is one thing written plus the sentence or two said about it. These
+# bound the wait when there is no TTS to tell us when the line actually ended:
+# WORDS_PER_S is roughly Piper's rate, and the floor/ceiling stop a three-word
+# beat from feeling clipped or a runaway line from stalling the lesson.
+WORDS_PER_S = 2.8
+MIN_BEAT_S = 1.2
+MAX_BEAT_S = 9.0
+BEAT_GAP_S = 0.45
 
 _SYSTEM = (
     "You are JARVIS, an EXCELLENT teacher. Teach the topic the way the best "
     "teachers do: start from what the student already knows, use a plain everyday "
     "ANALOGY, build up step by step, and keep language simple (a bright 14-year-old "
     "should follow it). Avoid jargon; when a technical term is unavoidable, define "
-    "it in a few plain words. Return STRICT JSON only — no prose, no markdown "
-    "fences. Keys: "
+    "it in a few plain words.\n\n"
+    "CRITICAL — you are speaking OUT LOUD while writing on a whiteboard, one idea "
+    "at a time. You are NOT writing an essay. Every spoken field is a short beat "
+    "of TALK between two things you write: two or three sentences at most, never a "
+    "paragraph. The student hears these one after another with pauses, so each one "
+    "must stand on its own and hand off to the next.\n\n"
+    "Return STRICT JSON only — no prose, no markdown fences. Keys: "
     '"title" (short, <= 6 words), '
     '"intro" (2-3 spoken sentences that HOOK the student and give the big picture '
     "in plain language), "
     '"analogy" (one sentence: \"It is like ...\" — a concrete everyday comparison), '
-    '"key_concepts" (array of up to 6 objects each with "term" and "definition"; '
-    "term <= 4 words, definition <= 16 PLAIN words), "
+    '"key_concepts" (array of up to 6 objects, each with "term" (<= 4 words), '
+    '"definition" (<= 16 PLAIN words — this is what gets WRITTEN on the board) and '
+    '"say" (2-3 sentences you SPEAK to teach that one idea — the teaching, not the '
+    "definition read aloud; use it to explain WHY it matters or connect it back to "
+    'the analogy)), '
     '"takeaways" (array of up to 6 short strings — the things to remember), '
     '"steps" (optional array of up to 6 short ordered strings for a process), '
     '"diagram" (object with "type" one of "concept_map"|"flow"|"timeline"|'
     '"labeled", optional "center", "nodes" array of {"id","label"} label <= 4 '
-    'words, "edges" array of {"from","to","label"?}), and '
-    '"visuals" (array of up to 4 things to PROJECT AS HOLOGRAMS so the lesson is '
-    "visual — use real chemical/molecule names (e.g. \"water\", \"glucose\", "
+    'words, "edges" array of {"from","to","label"?}), '
+    '"check" (ONE question you ask the student at the end to check they actually '
+    "understood — it must require them to explain or apply the idea, never a "
+    'yes/no question), "check_answer" (the answer you are listening for, one or '
+    'two sentences), and '
+    '"visuals" (array of 1 to 4 things to PROJECT AS HOLOGRAMS so the lesson is '
+    "visual. THIS MUST NEVER BE EMPTY — every lesson gets something to look at. "
+    "Use real chemical/molecule names (e.g. \"water\", \"glucose\", "
     "\"caffeine\", \"DNA\") or one of these 3D models when relevant: "
     "pc, gpu, cpu, engine, rocket, solar_system, heart, brain, atom, dna, "
-    "molecule, drone, arc_reactor, turbine, ironman). Choose visuals that truly "
+    "molecule, drone, arc_reactor, turbine, ironman. Choose visuals that truly "
     "help SEE the idea). "
     "Keep every string tight — the board and holograms carry the detail. "
     "Output ONLY the JSON."
+)
+
+# Deterministic last resort for the visual guarantee. The prompt demands a
+# visual and the model almost always gives one, but "almost always" is not a
+# guarantee, and a lesson with nothing to look at is the thing being fixed.
+_VISUAL_HINTS: tuple[tuple[str, str], ...] = (
+    ("solar system", "solar_system"), ("planet", "solar_system"),
+    ("orbit", "solar_system"), ("gravity", "solar_system"),
+    ("atom", "atom"), ("electron", "atom"), ("proton", "atom"),
+    ("neutron", "atom"), ("nucleus", "atom"), ("quantum", "atom"),
+    ("periodic", "atom"), ("isotope", "atom"), ("radioactiv", "atom"),
+    ("dna", "dna"), ("gene", "dna"), ("chromosome", "dna"),
+    ("heredity", "dna"), ("rna", "dna"), ("protein synth", "dna"),
+    ("heart", "heart"), ("blood", "heart"), ("circulat", "heart"),
+    ("cardiac", "heart"), ("artery", "heart"), ("pulse", "heart"),
+    ("brain", "brain"), ("neuron", "brain"), ("nerve", "brain"),
+    ("memory", "brain"), ("cognit", "brain"), ("psycholog", "brain"),
+    ("engine", "engine"), ("piston", "engine"), ("combustion", "engine"),
+    ("thermodynam", "engine"), ("carnot", "engine"),
+    ("rocket", "rocket"), ("thrust", "rocket"), ("propuls", "rocket"),
+    ("orbital mech", "rocket"), ("space", "rocket"),
+    ("turbine", "turbine"), ("wind power", "turbine"), ("jet", "turbine"),
+    ("aerodynam", "turbine"), ("fluid", "turbine"),
+    ("drone", "drone"), ("flight", "drone"), ("lift", "drone"),
+    ("gpu", "gpu"), ("graphics", "gpu"), ("shader", "gpu"),
+    ("cpu", "cpu"), ("processor", "cpu"), ("transistor", "cpu"),
+    ("logic gate", "cpu"), ("binary", "cpu"), ("assembly", "cpu"),
+    ("comput", "pc"), ("hardware", "pc"), ("motherboard", "pc"),
+    ("operating system", "pc"), ("network", "pc"), ("software", "pc"),
+    ("algorithm", "cpu"), ("program", "cpu"), ("code", "cpu"),
+    ("reactor", "arc_reactor"), ("fusion", "arc_reactor"),
+    ("fission", "atom"), ("nuclear", "atom"),
+    ("molecul", "molecule"), ("bond", "molecule"), ("chemi", "molecule"),
+    ("reaction", "molecule"), ("acid", "molecule"), ("organic", "molecule"),
 )
 
 # 3D-model ids the hologram viewer can load directly (everything else is treated
@@ -77,8 +159,14 @@ class Teaching:
         self.memory = memory
         self.router = router
         self.bus = bus or _bus
+        # Multiplier on every inter-beat pause. Tests set it to 0 to run the
+        # whole lesson instantly; nothing else should touch it.
+        self.pace = 1.0
+        self._spoke = asyncio.Event()
+        self.pending_check: dict | None = None
         try:
             self.bus.subscribe("teach.request", self.on_request)
+            self.bus.subscribe("voice.speaking_end", self._on_speaking_end)
         except Exception:
             log.exception("teaching failed to subscribe to teach.request")
 
@@ -104,28 +192,40 @@ class Teaching:
     async def _teach(self, subject: str, depth: int) -> None:
         lesson = await self._lesson(subject, depth)
 
-        # 1) Speak the intro + analogy first — a real teacher hooks you and gives
-        #    a plain everyday comparison before any detail.
-        intro = str(lesson.get("intro", "")).strip() or (
-            f"Let me walk you through {subject}, sir."
-        )
-        analogy = str(lesson.get("analogy", "")).strip()
-        await self._speak(intro + (" " + analogy if analogy else ""), ack=False)
+        # PROJECT FIRST. The visual is up before the talking starts, so the
+        # student has the thing in front of them while it is being explained
+        # rather than after. This is never skipped — see _show_visuals.
+        await self._show_visuals(lesson.get("visuals"), subject)
 
-        # 2) PROJECT THE VISUALS — pull up holograms so the lesson is visual.
-        await self._show_visuals(lesson.get("visuals"))
+        # Then teach in BEATS: write something, say something, pause. The board
+        # grows under the narration the way a teacher fills one as they go. The
+        # old path drew the entire finished board in one publish and spoke one
+        # summary line over it, which is a handout, not a lesson.
+        for beat in self._beats(lesson, subject):
+            if beat.get("ops"):
+                await self._draw(beat["ops"])
+            say = beat.get("say", "").strip()
+            if say:
+                await self._say_and_wait(say)
 
-        # 3) Build and publish the whiteboard op stream (progressive reveal).
-        ops = self._build_ops(lesson)
-        await self._draw(ops)
-
-        # 4) A short spoken line as the concepts land (board carries the rest).
-        concepts = lesson.get("key_concepts") or []
-        if concepts:
-            await self._speak(
-                f"The key ideas are on the board, sir. Ask me about any of them.",
-                ack=True,
-            )
+        # Finally: check they actually got it. A lesson that ends with "any
+        # questions?" teaches nothing — the student has to produce the idea.
+        check = str(lesson.get("check", "")).strip()
+        if check:
+            answer = str(lesson.get("check_answer", "")).strip()
+            self.pending_check = {"topic": subject, "question": check,
+                                  "answer": answer}
+            await self._say_and_wait(check)
+            # The question outlives the lesson. Filing it as a card means the
+            # thing he was just taught comes back a day later and is graded for
+            # real by study.py, instead of the check being a rhetorical flourish
+            # that nobody ever marks.
+            if self.memory and answer:
+                try:
+                    self.memory.card_add(subject, check, answer, source="teach")
+                except Exception:
+                    log.exception("could not file the check question as a card")
+            await self.bus.publish("teach.check", self.pending_check)
 
         if self.memory:
             try:
@@ -133,17 +233,44 @@ class Teaching:
             except Exception:
                 log.exception("study_log_add failed in teaching")
 
-    async def _show_visuals(self, visuals) -> None:
+    # ------------------------------------------------------------- visuals
+
+    @staticmethod
+    def _visual_fallback(subject: str) -> str:
+        """Something to look at, derived from the subject, when the model gave
+        us nothing. Longest hint wins so "solar system" beats "system"."""
+        low = f" {subject.lower()} "
+        best = chosen = ""
+        for needle, model in _VISUAL_HINTS:
+            if needle in low and len(needle) > len(best):
+                best, chosen = needle, model
+        return chosen
+
+    async def _show_visuals(self, visuals, subject: str = "") -> None:
         """Project up to 4 holograms for the lesson. Library ids load the 3D
-        model; everything else is treated as a chemical and rendered by molsim."""
-        if not isinstance(visuals, list):
-            return
+        model; everything else is treated as a chemical and rendered by molsim.
+
+        A lesson ALWAYS gets a visual. If the model returned none, the subject
+        is matched against the model library, and failing that it is handed to
+        molsim — which resolves real names via PubChem and degrades quietly if
+        the subject is not a chemical.
+        """
+        names = [str(v).strip() for v in (visuals or []) if str(v).strip()] \
+            if isinstance(visuals, list) else []
+        if not names and subject:
+            hint = self._visual_fallback(subject)
+            names = [hint] if hint else [subject]
+
         chems = []
-        for v in visuals[:4]:
-            name = str(v).strip()
-            if not name:
-                continue
+        for name in names[:4]:
             key = name.lower().replace(" ", "_")
+            if key not in _LIBRARY_IDS:
+                # The model asks for the thing, not the asset id — "jet engine",
+                # "human heart", "a CPU die". Try the hint map before handing it
+                # to the molecule renderer, which can only answer for real
+                # chemicals and otherwise says "I couldn't build a structure for
+                # that, sir" — an apology in place of the visual.
+                key = self._visual_fallback(name) or key
             if key in _LIBRARY_IDS:
                 await self.bus.publish("hologram.load", {"object": key, "source": "teach"})
             else:
@@ -225,7 +352,8 @@ class Teaching:
             term = s(c.get("term"), 40)
             definition = s(c.get("definition"), 130)
             if term:
-                concepts.append({"term": term, "definition": definition})
+                concepts.append({"term": term, "definition": definition,
+                                 "say": s(c.get("say"), 400)})
             if len(concepts) >= MAX_CONCEPTS:
                 break
 
@@ -267,6 +395,8 @@ class Teaching:
             "steps": steps,
             "diagram": diagram,
             "visuals": visuals,
+            "check": s(obj.get("check"), 240),
+            "check_answer": s(obj.get("check_answer"), 300),
         }
 
     def _parse_diagram(self, raw) -> dict:
@@ -325,16 +455,22 @@ class Teaching:
         return {
             "title": sub[:40],
             "intro": f"My reasoning core is offline, sir, but here is the shape of {sub}.",
+            "analogy": "",
             "key_concepts": [
                 {
                     "term": "Definition",
                     "definition": f"The core idea behind {sub}.",
+                    "say": f"Start with what {sub} actually is, sir.",
                 },
                 {
                     "term": "Why it matters",
                     "definition": f"Where {sub} is used in practice.",
+                    "say": "Then where you would actually meet it.",
                 },
             ],
+            "check": f"In your own words, sir — what is {sub} for?",
+            "check_answer": "",
+            "visuals": [],
             "takeaways": [
                 f"{sub} rests on a few core principles.",
                 "Understand the parts, then how they connect.",
@@ -372,6 +508,12 @@ class Teaching:
         title = lesson.get("title") or "LESSON"
         ops.append({"op": "title", "text": str(title).upper()[:60]})
 
+        analogy = str(lesson.get("analogy", "")).strip()
+        if analogy:
+            ops.append({"op": "text", "x": 6, "y": 6, "text": analogy[:200],
+                        "size": 13})
+        head = 12 if analogy else 8      # both columns start below the analogy
+
         concepts = lesson.get("key_concepts") or []
         takeaways = lesson.get("takeaways") or []
         steps = lesson.get("steps") or []
@@ -380,75 +522,190 @@ class Teaching:
 
         # Reserve the lower band for the diagram only if there is one.
         has_diagram = bool(nodes)
-        text_bottom = 54 if has_diagram else 96
+        text_bottom = 58 if has_diagram else 94
 
-        # ---- LEFT COLUMN: KEY CONCEPTS ----
+        # ---- COLUMNS ----
+        # KEY CONCEPTS, STEPS and TAKEAWAYS each get their OWN column. Sharing
+        # one column meant the row pitch had to shrink to fit both lists, and at
+        # eleven rows in forty units of height the TAKEAWAYS header printed on
+        # top of the last step. Three narrow columns beat two crowded ones: each
+        # list gets the full height, so the pitch stays legible.
+        columns: list[tuple[str, list[dict]]] = []
         if concepts:
-            ops.append({"op": "section", "x": 4, "y": 8, "text": "KEY CONCEPTS"})
-            n = len(concepts)
-            top = 16
-            span = max(0, text_bottom - top)
-            gap = span / n if n else span
-            for i, c in enumerate(concepts):
-                y = top + gap * i
-                ops.append(
-                    {
-                        "op": "concept",
-                        "x": 4,
-                        "y": min(text_bottom - 6, y),
-                        "w": 42,
-                        "term": str(c.get("term", ""))[:40],
-                        "def": str(c.get("definition", ""))[:130],
-                    }
-                )
-
-        # ---- RIGHT COLUMN: TAKEAWAYS (and optional STEPS) ----
-        right_x = 52 if concepts else 6
-        right_w = 44 if concepts else 88
-        y_cursor = 8
+            # A concept BOX is two lines tall. Past four of them the column
+            # cannot give each one enough clearance and the boxes grow into each
+            # other. Rather than drop concepts — the board must never silently
+            # lose content — they degrade to one-line rows that still carry the
+            # term AND the definition.
+            boxed = len(concepts) <= CONCEPT_BOX_LIMIT
+            columns.append(("KEY CONCEPTS", [
+                {"op": "concept",
+                 "term": str(c.get("term", ""))[:40],
+                 "def": str(c.get("definition", ""))[:130]}
+                if boxed else
+                {"op": "bullet", "check": False,
+                 "term": str(c.get("term", ""))[:40],
+                 "text": f"{str(c.get('term', ''))[:40]} — "
+                         f"{str(c.get('definition', ''))[:110]}"}
+                for c in concepts
+            ]))
+        if steps:
+            columns.append(("STEPS", [
+                {"op": "bullet", "text": f"{i + 1}. {str(st)[:90]}", "check": False}
+                for i, st in enumerate(steps)
+            ]))
         if takeaways:
-            ops.append(
-                {"op": "section", "x": right_x, "y": y_cursor, "text": "TAKEAWAYS"}
-            )
-            y_cursor += 8
-            for t in takeaways:
-                ops.append(
-                    {
-                        "op": "bullet",
-                        "x": right_x,
-                        "y": min(text_bottom - 4, y_cursor),
-                        "w": right_w,
-                        "text": str(t)[:110],
-                        "check": True,
-                    }
-                )
-                y_cursor += 7
+            columns.append(("TAKEAWAYS", [
+                {"op": "bullet", "text": str(t)[:110], "check": True}
+                for t in takeaways
+            ]))
 
-        if steps and y_cursor < text_bottom - 12:
-            ops.append(
-                {"op": "section", "x": right_x, "y": y_cursor + 2, "text": "STEPS"}
-            )
-            y_cursor += 10
-            for i, st in enumerate(steps):
-                if y_cursor >= text_bottom - 4:
-                    break
-                ops.append(
-                    {
-                        "op": "bullet",
-                        "x": right_x,
-                        "y": y_cursor,
-                        "w": right_w,
-                        "text": f"{i + 1}. {str(st)[:90]}",
-                        "check": False,
-                    }
-                )
-                y_cursor += 7
+        if columns:
+            # Widths are WEIGHTED, not equal. A concept box holds a term and a
+            # definition; at an even third of the board the definition wrapped
+            # to three lines and each box grew into the one below it. Giving
+            # that column the extra width buys the height back.
+            # Concepts carry a term AND a definition on every row, boxed or
+            # not, so that column is always the widest — otherwise the
+            # definitions trim away to nothing.
+            weights = [1.7 if _h == "KEY CONCEPTS" else 1.0
+                       for _h, items in columns]
+            gutter = 4
+            usable = 92 - gutter * (len(columns) - 1)
+            total_w = sum(weights)
+            top = head + 6
+            span = max(6.0, text_bottom - top - 2)
+
+            x = 4.0
+            for (header, items), weight in zip(columns, weights):
+                width = usable * weight / total_w
+                ops.append({"op": "section", "x": round(x, 2), "y": head,
+                            "text": header})
+                # Pitch has to know about WRAPPING. Spacing rows evenly by count
+                # alone put a two-line step 6.3 units below the one above it,
+                # which is less than two lines tall — so the columns read fine
+                # for short text and printed over themselves for long text. Room
+                # is budgeted per row from how many lines that row will occupy,
+                # and text is trimmed to the budget rather than allowed to spill.
+                lines_each = max(1, int(span / max(1, len(items)) // LINE_UNITS))
+                cap = max(24, int(lines_each * width * CHARS_PER_UNIT))
+                pitch = min(12.0, span / max(1, len(items)))
+                for i, item in enumerate(items):
+                    item = dict(item)
+                    if item["op"] == "concept":
+                        item["def"] = _trim(item["def"],
+                                            max(20, cap - len(item["term"])))
+                    else:
+                        item["text"] = _trim(item["text"], cap)
+                    ops.append({**item, "x": round(x, 2),
+                                "y": round(top + pitch * i, 2),
+                                "w": round(width, 2)})
+                x += width + gutter
 
         # ---- DIAGRAM (lower band) ----
         if has_diagram:
-            ops.extend(self._diagram_ops(diagram, y0=60, y1=96))
+            ops.extend(self._diagram_ops(diagram, y0=68, y1=97))
 
         return ops
+
+    # --------------------------------------------------------------- beats
+
+    def _beats(self, lesson: dict, subject: str = "") -> list[dict]:
+        """Split the finished board into an ordered [{ops, say}] lesson.
+
+        The layout still comes from _build_ops — the positions are computed for
+        the whole board at once, so nothing collides — but the ops are handed
+        out a few at a time with the narration that belongs to each group. That
+        is the difference between watching a teacher work and being handed a
+        completed sheet.
+        """
+        ops = self._build_ops(lesson)
+        concepts = lesson.get("key_concepts") or []
+        steps = lesson.get("steps") or []
+        # term -> the spoken teaching line for that concept
+        say_for = {
+            str(c.get("term", "")).strip(): str(c.get("say", "")).strip()
+            for c in concepts if isinstance(c, dict)
+        }
+
+        beats: list[dict] = []
+        pending: list[dict] = []      # section headers wait for what they head
+        step_i = 0
+
+        def narrate(group: list[dict]) -> str:
+            """What to say over a group that has no line of its own."""
+            kinds = {o.get("op") for o in group}
+            if "node" in kinds:
+                return "And that is how they connect, sir."
+            if "bullet" in kinds:
+                return "Those are the ones to hold on to, sir."
+            return ""
+
+        def flush(say: str = "") -> None:
+            nonlocal pending
+            if pending or say:
+                beats.append({"ops": pending, "say": say})
+                pending = []
+
+        for op in ops:
+            kind = op.get("op")
+            # A new section heading starts a new part of the board. Without this
+            # the takeaway list and the whole diagram piled up and landed in one
+            # publish at the end — the exact handout the beats exist to avoid.
+            if kind == "section" and pending:
+                flush(narrate(pending))
+            pending.append(op)
+
+            if kind == "title":
+                # Beat 1: the board has a title, JARVIS gives the hook.
+                intro = str(lesson.get("intro", "")).strip() or \
+                    f"Let me walk you through {subject or 'this'}, sir."
+                flush(intro)
+            elif kind == "text":
+                # The analogy, written up. Said on its own so it lands.
+                flush(str(lesson.get("analogy", "")).strip())
+            elif kind == "concept":
+                term = str(op.get("term", "")).strip()
+                flush(say_for.get(term) or str(op.get("def", "")).strip())
+            elif kind == "bullet":
+                text = str(op.get("text", ""))
+                term = str(op.get("term", "")).strip()
+                if term:                              # a CONCEPT rendered as a row
+                    flush(say_for.get(term) or text)
+                elif re.match(r"^\d+\.", text):       # a STEP: walked one by one
+                    said = steps[step_i] if step_i < len(steps) else ""
+                    step_i += 1
+                    flush(str(said))
+                # takeaways accumulate and are spoken together, below
+
+        # Whatever is left: the takeaway list or the diagram, whichever came last.
+        if pending:
+            flush(narrate(pending))
+        return beats
+
+    async def _say_and_wait(self, text: str) -> None:
+        """Say one beat, then wait for it to finish before writing the next.
+
+        Publishing every line at once makes the whole lesson arrive as a wall
+        of text with the board already complete underneath it. Real TTS ends
+        with voice.speaking_end; when there is no TTS that event never comes,
+        so the word-count estimate is the backstop and also, conveniently, about
+        how long the line takes to read.
+        """
+        self._spoke.clear()
+        await self._speak(text, ack=False)
+        if self.pace <= 0:
+            return
+        words = len(text.split())
+        budget = min(MAX_BEAT_S, max(MIN_BEAT_S, words / WORDS_PER_S + 0.6))
+        try:
+            await asyncio.wait_for(self._spoke.wait(), timeout=budget * self.pace)
+        except asyncio.TimeoutError:
+            return          # no TTS, or it overran — the estimate stands in
+        await asyncio.sleep(BEAT_GAP_S * self.pace)   # the pause after a point
+
+    async def _on_speaking_end(self, topic: str, data) -> None:
+        self._spoke.set()
 
     def _diagram_ops(self, diagram: dict, y0: float, y1: float) -> list[dict]:
         dtype = diagram.get("type", "concept_map")
@@ -458,7 +715,7 @@ class Teaching:
             return []
 
         ops: list[dict] = [
-            {"op": "section", "x": 4, "y": y0 - 6, "text": "DIAGRAM"}
+            {"op": "section", "x": 4, "y": y0 - 3, "text": "DIAGRAM"}
         ]
         positioned = self._layout_diagram(dtype, diagram, nodes, y0, y1)
         for nid, (x, y, label) in positioned.items():

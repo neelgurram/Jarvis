@@ -52,7 +52,8 @@ def _free_port() -> int:
 
 
 def shot(url: str, out: str, wait: float = 6.0, js: str = "",
-         width: int = 1280, height: int = 720, pin: str = "") -> str:
+         width: int = 1280, height: int = 720, pin: str = "",
+         js_timeout: float = 600.0) -> str:
     from websockets.sync.client import connect      # uvicorn already pulls this
 
     port, profile = _free_port(), tempfile.mkdtemp(prefix="jshot_")
@@ -111,8 +112,11 @@ def shot(url: str, out: str, wait: float = 6.0, js: str = "",
             cmd("Page.navigate", {"url": url})
             time.sleep(wait)           # let the scene settle on a real clock
             if js:
+                # A --js that awaits a whole lesson can run for minutes; the
+                # default command timeout is sized for a page, not a workflow.
                 got = cmd("Runtime.evaluate", {
-                    "expression": js, "awaitPromise": True, "returnByValue": True})
+                    "expression": js, "awaitPromise": True,
+                    "returnByValue": True}, timeout=js_timeout)
                 val = (got.get("result") or {}).get("value")
                 if val is not None:
                     print(json.dumps(val, indent=2)[:4000], file=sys.stderr)
@@ -136,6 +140,8 @@ if __name__ == "__main__":
     ap.add_argument("--width", type=int, default=1280)
     ap.add_argument("--height", type=int, default=720)
     ap.add_argument("--pin", default="5858")
+    ap.add_argument("--js-timeout", type=float, default=600.0)
     a = ap.parse_args()
-    print(shot(a.url, a.out, a.wait, a.js, a.width, a.height, a.pin))
+    print(shot(a.url, a.out, a.wait, a.js, a.width, a.height, a.pin,
+           a.js_timeout))
     sys.exit(0)
