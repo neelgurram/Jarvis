@@ -551,6 +551,10 @@ function show(payload) {
       part: mesh.userData.part,
       spec: ps || {},                 // keep the source spec for re-serialisation
       home: mesh.position.clone(),
+      homeRot: mesh.rotation.clone(),
+      homeScale: mesh.scale.clone(),
+      motion: normMotion(ps?.motion),
+      phase: Math.random() * Math.PI * 2,   // desynchronise identical parts
       dir: new THREE.Vector3(),
       trail: null, axis: 2, rank: 0, laneSize: 1, travel: 0.7,
     });
@@ -1205,6 +1209,121 @@ function exportAsciiStl() {
 function f(x) { return (Number.isFinite(x) ? x : 0).toFixed(4); }
 
 /* ---------- frame loop ---------- */
+/* ---------- MOTION ------------------------------------------------------
+   A static model of an engine is a diagram; a model whose pistons actually
+   pump is the thing itself. Each part may carry a `motion` clause and the
+   generator picks the one the real object does. Motion is applied ON TOP of
+   the explode offset (never instead of it), so a moving assembly can still be
+   taken apart, and it pauses while exploded so you can read the parts.
+
+     spin    {axis, rpm}                 wheels, rotors, turbines, drills
+     orbit   {axis, rpm, radius}         moons, electrons, planetary gears
+     oscillate {axis, hz, amp}           pistons, pumps, needles, wipers
+     swing   {axis, hz, deg}             pendulums, legs, hinged doors, wings
+     pulse   {hz, amp}                   hearts, reactors, glowing cores
+     flow    {axis, hz, amp}             fluid/belt travel along a path
+     open    {axis, deg, hz}             hatches, canopies, jaws            */
+const MOTION_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+const MOTION_KINDS = ["spin", "orbit", "oscillate", "swing", "pulse", "flow", "open"];
+
+/** Sanitise a motion clause; unknown or malformed -> null (the part stays put).
+ *  Rates are capped: a model that strobes is worse than one that sits still. */
+function normMotion(m) {
+  if (!m || typeof m !== "object") return null;
+  const kind = String(m.kind || m.type || "").toLowerCase();
+  if (!MOTION_KINDS.includes(kind)) return null;
+  return {
+    kind,
+    axis: String(m.axis || "y").toLowerCase(),
+    rpm: Math.min(600, Math.abs(num(m.rpm, 60))),
+    hz: Math.min(6, Math.abs(num(m.hz, 1))),
+    amp: Math.min(8, Math.abs(num(m.amp, 1))),
+    deg: Math.min(180, Math.abs(num(m.deg, 25))),
+    radius: Math.min(20, Math.abs(num(m.radius, 2))),
+  };
+}
+
+function axisOf(m) {
+  const a = MOTION_AXES[String(m?.axis || "y").toLowerCase()] || MOTION_AXES.y;
+  return a;
+}
+
+const _mv = new THREE.Vector3();
+
+/** Where a part sits with NO motion applied: home plus the explode offset.
+ *  Positional motion must be written ABSOLUTELY from this each frame — adding
+ *  to mesh.position accumulates, and a piston with 1.6 cm of travel wandered
+ *  to y=11 within a second. */
+function basePos(pt, exploded, out) {
+  return out.copy(pt.home).addScaledVector(pt.dir, exploded * pt.travel);
+}
+
+function animateParts(t, exploded) {
+  // While exploded the user is inspecting: hold everything still.
+  const gate = 1 - Math.min(1, Math.max(0, exploded));
+  if (gate < 0.01) return;
+  for (const pt of parts) {
+    const m = pt.motion;
+    if (!m) continue;
+    const mesh = pt.mesh;
+    const [ax, ay, az] = axisOf(m);
+    switch (m.kind) {
+      case "spin": {
+        const w = (num(m.rpm, 60) / 60) * Math.PI * 2 * gate;
+        mesh.rotation.x = pt.homeRot.x + ax * w * t;
+        mesh.rotation.y = pt.homeRot.y + ay * w * t;
+        mesh.rotation.z = pt.homeRot.z + az * w * t;
+        break;
+      }
+      case "orbit": {
+        const w = (num(m.rpm, 20) / 60) * Math.PI * 2 * t + (pt.phase || 0);
+        const r = num(m.radius, 2) * gate;
+        // circle in the plane perpendicular to the axis
+        const u = ay ? [1, 0, 0] : [0, 1, 0];
+        const v = [ay * u[2] - az * u[1], az * u[0] - ax * u[2], ax * u[1] - ay * u[0]];
+        basePos(pt, exploded, _mv);
+        mesh.position.set(
+          _mv.x + (u[0] * Math.cos(w) + v[0] * Math.sin(w)) * r,
+          _mv.y + (u[1] * Math.cos(w) + v[1] * Math.sin(w)) * r,
+          _mv.z + (u[2] * Math.cos(w) + v[2] * Math.sin(w)) * r,
+        );
+        break;
+      }
+      case "oscillate":
+      case "flow": {
+        const d = Math.sin(t * num(m.hz, 1) * Math.PI * 2 + (pt.phase || 0))
+                  * num(m.amp, 1) * gate;
+        basePos(pt, exploded, _mv);
+        mesh.position.set(_mv.x + ax * d, _mv.y + ay * d, _mv.z + az * d);
+        break;
+      }
+      case "swing":
+      case "open": {
+        const deg = num(m.deg, 25) * Math.PI / 180;
+        const s = m.kind === "open"
+          ? (0.5 + 0.5 * Math.sin(t * num(m.hz, 0.25) * Math.PI * 2 - Math.PI / 2))
+          : Math.sin(t * num(m.hz, 0.5) * Math.PI * 2 + (pt.phase || 0));
+        const a = deg * s * gate;
+        mesh.rotation.x = pt.homeRot.x + ax * a;
+        mesh.rotation.y = pt.homeRot.y + ay * a;
+        mesh.rotation.z = pt.homeRot.z + az * a;
+        break;
+      }
+      case "pulse": {
+        const k = 1 + Math.sin(t * num(m.hz, 1) * Math.PI * 2 + (pt.phase || 0))
+                      * num(m.amp, 0.08) * gate;
+        mesh.scale.set(pt.homeScale.x * k, pt.homeScale.y * k, pt.homeScale.z * k);
+        if (mesh.material?.uniforms?.uBoost) {
+          mesh.material.uniforms.uBoost.value = 0.25 + 0.25 * (k - 1) * 10;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
 onFrame((dt, t) => {
   holoTime.value = t;
   if (!root.visible) return;
@@ -1234,6 +1353,7 @@ onFrame((dt, t) => {
     updateTrails(ex);
   }
 
+  animateParts(t, ex);
   layoutCallouts();
 });
 
@@ -1304,7 +1424,10 @@ function editAddPart(partSpec) {
   partGroup.add(mesh);
   parts.push({
     mesh, part: mesh.userData.part, spec: partSpec || {},
-    home: mesh.position.clone(), dir: new THREE.Vector3(),
+    home: mesh.position.clone(),
+    homeRot: mesh.rotation.clone(), homeScale: mesh.scale.clone(),
+    motion: normMotion(partSpec?.motion), phase: Math.random() * Math.PI * 2,
+    dir: new THREE.Vector3(),
     trail: null, axis: 2, rank: 0, laneSize: 1, travel: 0.7,
   });
   return mesh;

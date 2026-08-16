@@ -160,6 +160,33 @@ def _clamp_size(shape: str, size):
     return vals[:max(need, 1)]
 
 
+MOTION_KINDS = ("spin", "orbit", "oscillate", "swing", "pulse", "flow", "open")
+
+
+def _clamp_motion(m) -> dict | None:
+    """Validate a per-part motion clause. Unknown kind -> None (part stays put).
+
+    A static model of an engine is a diagram; one whose pistons pump is the
+    thing itself. Rates are capped here as well as client-side — a strobing
+    model is worse than a still one, and the cap must not depend on the browser.
+    """
+    if not isinstance(m, dict):
+        return None
+    kind = str(m.get("kind") or m.get("type") or "").strip().lower()
+    if kind not in MOTION_KINDS:
+        return None
+    axis = str(m.get("axis") or "y").strip().lower()
+    return {
+        "kind": kind,
+        "axis": axis if axis in ("x", "y", "z") else "y",
+        "rpm": _clampf(abs(_num(m.get("rpm"), 60.0)), 0.0, 600.0),
+        "hz": _clampf(abs(_num(m.get("hz"), 1.0)), 0.0, 6.0),
+        "amp": _clampf(abs(_num(m.get("amp"), 1.0)), 0.0, 8.0),
+        "deg": _clampf(abs(_num(m.get("deg"), 25.0)), 0.0, 180.0),
+        "radius": _clampf(abs(_num(m.get("radius"), 2.0)), 0.0, 20.0),
+    }
+
+
 def _clamp_vec3(v, fb=(0.0, 0.0, 0.0)) -> list[float]:
     if not isinstance(v, (list, tuple)):
         v = fb
@@ -212,6 +239,7 @@ def validate_spec(raw: dict) -> dict:
             "pos": _clamp_vec3(p.get("pos")),
             "rot": _clamp_vec3(p.get("rot")),
             "color": _hex_to_int(p.get("color")),
+            "motion": _clamp_motion(p.get("motion")),
             "group": str(p.get("group") or "body").strip()[:40] or "body",
         })
         if len(parts) >= MAX_PARTS:

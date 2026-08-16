@@ -56,6 +56,17 @@ _SYSTEM = (
     "REVOLVE, not a sphere; a horn is a TAPER, not a cone.\n"
     "- For a symmetric object, emit BOTH sides as separate parts with mirrored x "
     "(e.g. left_wing at x=-4 and right_wing at x=+4) so it reads as symmetric.\n"
+    "- MAKE IT MOVE. If the real object moves, give the moving parts a `motion` "
+    "clause — a static model of an engine is a diagram, one whose pistons pump "
+    "is the thing itself. Only move what genuinely moves; a table leg does not.\n"
+    '    {"kind":"spin","axis":"y","rpm":90}        wheels, rotors, turbines, drills\n'
+    '    {"kind":"orbit","axis":"y","rpm":12,"radius":5}   moons, electrons, gears\n'
+    '    {"kind":"oscillate","axis":"y","hz":2,"amp":1.5}  pistons, pumps, needles\n'
+    '    {"kind":"swing","axis":"z","hz":0.6,"deg":30}     pendulums, legs, wings\n'
+    '    {"kind":"pulse","hz":1.2,"amp":0.1}               hearts, reactors, cores\n'
+    '    {"kind":"flow","axis":"x","hz":0.8,"amp":2}       belts, fluid along a path\n'
+    '    {"kind":"open","axis":"x","hz":0.25,"deg":70}     hatches, canopies, jaws\n'
+    "  Give parts that move together the SAME rate so they stay in step.\n"
     "- Units are CENTIMETERS, origin at the model centre, +Y is up. Keep the "
     "whole model inside roughly a 20 cm envelope; scale real objects to fit "
     "(a lighthouse and a pencil both end up ~20 cm).\n"
