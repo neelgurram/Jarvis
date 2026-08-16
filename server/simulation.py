@@ -323,15 +323,23 @@ class Simulation:
 
         # 4. BUILD + ANIMATE (real geometry via molsim)
         build = await self._build_and_animate(spec)
+        await self._stage("Structure", self._built_ok(build), self._why_built(build),
+                          build.get("build_note")
+                          or build.get("visual_unavailable")
+                          or "I couldn't build a real structure for that one.")
 
         # 5. PERFORMANCE SIM (real research_calc)
         performance = await self._performance(spec)
+        if performance.get("tested"):
+            await self._stage("Design load", bool(performance.get("pass")),
+                              self._why_holds(performance), self._why_fails(performance))
 
         # 5b. CANDIDATE SCREEN — visibly test several real materials and report
         # which WORK and which FAIL for the load ("what does and doesn't work").
         candidates = await self._candidate_screen(spec, performance)
         if candidates:
             performance["candidates"] = candidates
+            await self._stage_candidates(candidates)
 
         # 5c. SWING SCENARIO — for a load-bearing target, act out a REAL swing
         # test on the stage (peak pendulum tension vs breaking force). This makes
@@ -339,6 +347,9 @@ class Simulation:
         scenario = await self._swing_scenario(spec, performance)
         if scenario:
             performance["scenario"] = scenario
+            await self._stage("Swing test", bool(scenario.get("holds")),
+                              self._why_swing_holds(scenario),
+                              self._why_swing_fails(scenario))
 
         # 6. SYNTHESIS ROUTE (grounded real-world how-to; hazard-screened)
         route = await self._route(query, spec)
@@ -816,6 +827,120 @@ class Simulation:
             "compare_top": (compare.get("value") or [])[:5],
             "visual_unavailable": err,
         }
+
+    # ------------------------------------------------------- stage reporting
+    async def _stage(self, name: str, ok: bool, ok_why: str = "",
+                     fail_why: str = "") -> None:
+        """Announce ONE stage as it finishes: what ran, whether it worked, and
+        — when it worked — WHY it worked.
+
+        A simulation that ends with a single verdict makes you take the whole
+        run on faith. Calling each stage as it lands means you watch it happen
+        and know which part carried the result. The reason is drawn from the
+        measured numbers, never written to sound good: if there is nothing
+        real to point at, the line is just the verdict.
+        """
+        verdict = "PASS" if ok else "FAIL"
+        why = (ok_why if ok else fail_why) or ""
+        await self._publish("simulation.stage", {
+            "name": name, "ok": bool(ok), "verdict": verdict, "why": why,
+        })
+        line = f"{name}: {'passed' if ok else 'failed'}"
+        line += f" — {why}" if why else "."
+        await self._speak(line)
+
+    async def _stage_candidates(self, candidates: list) -> None:
+        """Materials screen: name what works and what doesn't, both out loud."""
+        works = [c for c in candidates if c.get("pass")]
+        fails = [c for c in candidates if not c.get("pass")]
+        await self._publish("simulation.stage", {
+            "name": "Materials", "ok": bool(works), "verdict": "PASS" if works else "FAIL",
+            "why": f"{len(works)} of {len(candidates)} hold the load",
+            "works": [c.get("name") for c in works][:6],
+            "fails": [c.get("name") for c in fails][:6],
+        })
+        if works:
+            names = ", ".join(str(c.get("name")) for c in works[:3])
+            line = f"Materials: {len(works)} of {len(candidates)} hold — {names}"
+            if fails:
+                line += f". {fails[0].get('name')} doesn't."
+            await self._speak(line)
+        else:
+            await self._speak(
+                f"Materials: none of the {len(candidates)} I tried hold this load."
+            )
+
+    # ---- why it worked (drawn from measured numbers, never invented) ----
+    @staticmethod
+    def _built_ok(build: dict) -> bool:
+        """Did we actually put real geometry on the stage? The keys differ by
+        target kind (a polymer animates frames, a molecule names itself), so
+        check what the builder really sets rather than one hopeful field."""
+        if build.get("visual_unavailable") or build.get("build_note"):
+            return False
+        return bool(build.get("animated") or build.get("frame_count")
+                    or build.get("molecule") or build.get("monomer"))
+
+    @staticmethod
+    def _why_built(build: dict) -> str:
+        frames = build.get("frame_count") or 0
+        mono = build.get("monomer")
+        mol = build.get("molecule")
+        mw = build.get("chain_mw")
+        if mono and mw:
+            return f"built the {mono} repeat unit, chain mass {mw:,.0f} g/mol"
+        if mono:
+            return f"built from the real {mono} repeat unit"
+        if mol:
+            return f"real {mol} geometry on the stage"
+        if frames:
+            return f"assembled over {frames} real frames"
+        return "structure is on the stage"
+
+    @staticmethod
+    def _why_holds(perf: dict) -> str:
+        fos = perf.get("factor_of_safety_2mm")
+        mat = perf.get("material_name") or "the material"
+        load = perf.get("design_load_N")
+        bits = []
+        if load:
+            bits.append(f"{mat} takes the full {load:,.0f} newton design load")
+        if isinstance(fos, (int, float)) and fos:
+            bits.append(f"{fos:.1f}x safety at 2 millimetres")
+        return ", ".join(bits) or f"{mat} is strong enough"
+
+    @staticmethod
+    def _why_fails(perf: dict) -> str:
+        """Say WHICH standard it failed. The design load carries 6x dynamic and
+        2x safety on top of body weight, so a strand can fail this and still
+        survive the real swing — without that context the two stages read as
+        contradicting each other."""
+        mat = perf.get("material_name") or "the material"
+        d = perf.get("diameter_mm_at_ultimate")
+        if d:
+            return (f"{mat} needs {d:.1f} millimetres at the full design load, "
+                    "which carries six times dynamic and two times safety")
+        return f"{mat} isn't strong enough at the full design load"
+
+    @staticmethod
+    def _why_swing_holds(sc: dict) -> str:
+        peak = sc.get("peak_tension_N")
+        brk = sc.get("break_force_N")
+        sf = sc.get("safety_factor")
+        if peak and brk:
+            base = f"peak tension {peak:,.0f} newtons against {brk:,.0f} breaking"
+            if isinstance(sf, (int, float)) and sf:
+                base += f", {sf:.1f}x margin"
+            return base
+        return "the strand takes the swing"
+
+    @staticmethod
+    def _why_swing_fails(sc: dict) -> str:
+        peak = sc.get("peak_tension_N")
+        brk = sc.get("break_force_N")
+        if peak and brk:
+            return f"the swing pulls {peak:,.0f} newtons and it breaks at {brk:,.0f}"
+        return "the strand snaps under the swing"
 
     # ------------------------------------------------------ candidate screen
     async def _candidate_screen(self, spec: dict, performance: dict) -> list:
