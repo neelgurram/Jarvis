@@ -77,19 +77,17 @@ body {
 }
 
 /* ---------------- status bar (Z4) ---------------- */
+/* The bar is INFORMATION, not furniture. No plate, no rule, no blur sheet —
+   those drew a hard horizontal band across the top of the universe. It rests
+   dim and comes up to full on approach or while something is open. */
 #statusbar {
   position: fixed; top: 0; left: 0; right: 0; height: var(--statusbar-h); z-index: 40;
   display: flex; align-items: center; justify-content: space-between; padding: 0 var(--s-4);
-  background: linear-gradient(180deg, rgba(4,16,31,0.94), rgba(4,16,31,0.30));
-  border-bottom: 1px solid var(--a-hairline);
-  backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  background: none; border-bottom: 0;
+  opacity: 0.32;
+  transition: opacity var(--t-slow) var(--ease-out);
 }
-/* luminous underline — the bar reads as an edge-lit sheet of glass */
-#statusbar::after {
-  content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 1px;
-  background: linear-gradient(90deg, transparent, var(--a-border-strong) 22%, var(--a-border-strong) 78%, transparent);
-  opacity: 0.75;
-}
+#statusbar:hover, body.busy #statusbar { opacity: 1; }
 .sb-left, .sb-right { display: flex; align-items: center; gap: var(--s-3); }
 .wordmark {
   font-family: var(--f-display); font-weight: 700; font-size: 15px;
@@ -433,23 +431,22 @@ body.declutter #dock:hover {
   border-radius: var(--r-pill);
   background: linear-gradient(180deg, rgba(10,30,52,0.72), rgba(3,12,24,0.86));
   box-shadow: var(--shadow-2), var(--rim), var(--rim-top), inset 0 0 30px rgba(77,232,255,0.05);
-  transform: translate3d(calc(var(--parallax-x) * 0.25), 0, 0);
   transition: box-shadow var(--t-slow) var(--ease-out);
 }
-/* animated focus ring — a conic sweep that only lights while you are typing */
+/* Focus is a steady edge, not a carousel. This used to be a conic gradient on
+   an infinite rotate — a bright band spinning around the input the entire time
+   you were typing, which read as the text field itself turning. */
 #console-bar::before {
   content: ""; position: absolute; inset: -1.5px; border-radius: var(--r-pill);
   padding: 1.5px; pointer-events: none; opacity: 0;
-  background: conic-gradient(from 0deg,
-      rgba(77,232,255,0) 0deg, rgba(77,232,255,0.9) 60deg,
-      rgba(190,245,255,1) 90deg, rgba(77,232,255,0.9) 120deg, rgba(77,232,255,0) 200deg);
+  background: linear-gradient(90deg,
+      rgba(77,232,255,0.15), rgba(190,245,255,0.75), rgba(77,232,255,0.15));
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   mask-composite: exclude;
   transition: opacity var(--t-mid) var(--ease-out);
 }
-#console-bar.focused::before { opacity: 0.9; animation: ring-spin 3.4s linear infinite; }
-@keyframes ring-spin { to { transform: rotate(1turn); } }
+#console-bar.focused::before { opacity: 0.9; }
 #console-bar.focused { box-shadow: var(--shadow-2), var(--rim-strong), var(--rim-top), inset 0 0 44px rgba(77,232,255,0.10), 0 0 46px -14px var(--a-glow); }
 #console-bar.listening { box-shadow: var(--shadow-2), inset 0 0 0 1px rgba(88,255,177,0.5), var(--rim-top), inset 0 0 44px rgba(88,255,177,0.10), 0 0 52px -14px rgba(88,255,177,0.75); }
 

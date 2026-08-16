@@ -101,6 +101,7 @@ uniform float uBass;
 uniform float uMid;
 uniform float uEnergy;
 uniform float uPulse;
+uniform float uNeb;
 uniform vec4  uW;
 varying vec3 vNormal;
 varying vec3 vView;
@@ -117,7 +118,11 @@ void main() {
 
   float n1 = snoise(q);
   float n2 = snoise(q * 2.37 + 7.3);
-  float amp = 0.026 + uBass * 0.125 + uLevel * 0.045 + uPulse * 0.05;
+  // NEBULA: this is a star at the middle of a cloud, not a creature. The
+  // surface noise that gives the solid orb its living skin turns a small bright
+  // sphere into a lumpy rock, so it is damped to a slow wobble.
+  float amp = (0.026 + uBass * 0.125 + uLevel * 0.045 + uPulse * 0.05)
+            * mix(1.0, 0.22, uNeb);
   float d = n1 * amp + n2 * amp * 0.38;
   // listening: a slow attentive ripple crawling up the body
   d += uW.y * 0.020 * sin(position.y * 11.0 - t * 3.4);
@@ -146,6 +151,7 @@ uniform float uLevel;
 uniform float uGlow;
 uniform float uBass;
 uniform float uPulse;
+uniform float uNeb;
 uniform vec4  uW;
 varying vec3 vNormal;
 varying vec3 vView;
@@ -177,6 +183,22 @@ void main() {
   col += uColor * uW.y * 0.10 * sin(vObj.y * 10.0 - t * 3.2);
 
   float a = clamp(0.88 + fres * 0.12, 0.0, 1.0); // solid body + glowing rim
+
+  // NEBULA: a nucleus, not an object with a surface. The hard fresnel rim drew
+  // a bright outline that made it read as a solid pebble sitting in front of
+  // the cloud; here the body runs hot in the middle and dissolves at the limb
+  // so the embers appear to continue through it.
+  if (uNeb > 0.5) {
+    // Kept UNDER the clip point: at 0.85 + heat * 1.15 every channel saturated
+    // and the nucleus became a white sticker with a hard edge. A star reads as
+    // hot because of the colour ramp around it, not because it is pure white.
+    vec3 star = mix(uAccent, vec3(1.0, 0.93, 0.78), pow(core, 2.2));
+    col = star * (0.42 + heat * 0.46);
+    col = mix(uAccent * 0.55, col, pow(core, 0.7));
+    // A long limb fade: the embers should appear to pass through the nucleus
+    // rather than stopping at a drawn boundary.
+    a = smoothstep(0.0, 0.78, ndv) * 0.95;
+  }
   gl_FragColor = vec4(col, a);
   // stage.js runs ACES + sRGB output — custom shaders must encode themselves.
   #include <tonemapping_fragment>
@@ -278,6 +300,7 @@ uniform vec4  uW;
 attribute float aSeed;
 varying float vTw;
 varying float vRad;
+varying float vDepth;
 ${NOISE_GLSL}
 void main() {
   float t = uTime;
@@ -306,7 +329,19 @@ void main() {
   vRad = clamp((r - 0.55) * 2.2, 0.0, 1.0);
 
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
-  gl_PointSize = uSize * (0.72 + uTre * 1.35 + uPulse * 1.10) * (26.0 / -mv.z);
+
+  // DEPTH. Every layer of this orb is additive, so nothing can ever hide
+  // anything and the whole thing sums to a flat disc of light. The cheapest
+  // real volume cue is to treat the cloud as if it were self-shadowing: an
+  // ember on the FAR side of the nucleus is seen through the whole body of the
+  // cloud, so it arrives dimmer and cooler than one on the near side. That
+  // front-to-back gradient is what makes a sphere of points read as a sphere.
+  vec4 centre = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+  vDepth = clamp((mv.z - centre.z) / max(0.001, length(position)) * 0.5 + 0.5, 0.0, 1.0);
+  vTw *= mix(0.52, 1.0, vDepth);
+
+  gl_PointSize = uSize * (0.72 + uTre * 1.35 + uPulse * 1.10) * (26.0 / -mv.z)
+               * mix(0.82, 1.0, vDepth);
   gl_Position = projectionMatrix * mv;
 }
 `;
@@ -316,12 +351,16 @@ uniform vec3 uColor;
 uniform vec3 uAccent;
 varying float vTw;
 varying float vRad;
+varying float vDepth;
 void main() {
   float d = length(gl_PointCoord - 0.5);
   if (d > 0.5) discard;
   float fall = 1.0 - d * 2.0;
-  float a = fall * fall * vTw * 0.55;
-  vec3 col = mix(uAccent, uColor, vRad) * (0.55 + vTw * 0.55);
+  float a = fall * fall * vTw * 0.62 * mix(0.62, 1.0, vDepth);
+  // Far embers also cool toward the body colour while near ones keep the hot
+  // accent — atmospheric perspective, the other half of the depth cue.
+  vec3 col = mix(uAccent, uColor, clamp(vRad + (1.0 - vDepth) * 0.55, 0.0, 1.0))
+           * (0.55 + vTw * 0.55);
   gl_FragColor = vec4(col, clamp(a, 0.0, 1.0));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

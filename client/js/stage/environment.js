@@ -322,6 +322,15 @@ void main() {
           + vnoise(d * 9.3 + vec3(0.0, 0.0, t)) * 0.15;
   n = smoothstep(0.44, 0.95, n);
 
+  // DUST LANES. A purely additive nebula has no darks, and a field with no
+  // darks has no depth — every part of it is "in front", so it reads as one
+  // flat sheet of haze. This is the cold foreground dust: a second, coarser
+  // noise field that CUTS the glow where it sits, putting some of the cloud
+  // visibly nearer than the rest.
+  float dust = vnoise(d * 1.35 - vec3(t * 0.6, t * 0.35, 0.0)) * 0.65
+             + vnoise(d * 3.1 + vec3(0.0, t * 0.4, t * 0.2)) * 0.35;
+  n *= mix(0.28, 1.0, smoothstep(0.34, 0.66, dust));
+
   // Warm core, cold rim — the same falloff the vignette used to fake, but as
   // light rather than as darkness, so the corners still carry colour.
   float centre = pow(max(0.0, d.z * -1.0) * 0.5 + 0.5, 1.4);
@@ -336,7 +345,7 @@ const nebulaUniforms = {
   uTime: { value: 0 },
   uWarm: { value: new THREE.Color(T.glow).multiplyScalar(1.0) },
   uCool: { value: new THREE.Color(T.grid).multiplyScalar(1.0) },
-  uGain: { value: T.starCount > 3000 ? 0.19 : 0.0 },
+  uGain: { value: T.starCount > 3000 ? 0.42 : 0.0 },
 };
 const nebula = new THREE.Mesh(
   new THREE.SphereGeometry(90, 32, 24),

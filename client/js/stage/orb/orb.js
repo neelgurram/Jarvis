@@ -70,6 +70,8 @@ const U = {
   uColor:  { value: new THREE.Color(STATES.idle.color) },
   uAccent: { value: new THREE.Color(STATES.idle.accent) },
   uW:      { value: new THREE.Vector4(1, 0, 0, 0) },
+  // 1 when the orb is a cloud with a star in it, 0 when it is a solid body.
+  uNeb:    { value: T.orbStyle === "nebula" ? 1 : 0 },
 };
 
 /* ---------- layer 1: core ---------- */
@@ -82,11 +84,18 @@ const core = new THREE.Mesh(
     transparent: true, blending: THREE.NormalBlending, depthWrite: true,
   })
 );
-core.renderOrder = 2;
+// The core must be drawn BEFORE anything that should be hidden by it — a depth
+// test can only occlude against depth already in the buffer. It used to render
+// after the rings, so its depthWrite bought nothing.
+core.renderOrder = 0;
 // NEBULA has no solid body: the object IS the ember cloud, with only a hot
 // point where the nucleus sits. A full 0.46 sphere here reads as a ball with
 // dust around it — which is precisely what the reference is not.
-if (T.orbStyle === "nebula") core.scale.setScalar(0.30);
+// A 0.30 nucleus occludes nothing, so the rings drew straight over the orb and
+// read as hoops painted on the front of a flat disc. The core is a real body
+// again — small enough that the cloud still dominates, big enough that an orbit
+// visibly passes BEHIND it, which is the single strongest 3D cue here.
+if (T.orbStyle === "nebula") core.scale.setScalar(0.46);
 group.add(core);
 
 /* ---------- layer 2: filament shell ----------
@@ -158,6 +167,10 @@ function ring(radius, tube, tiltX, tiltZ, opacity, speed, phase, heads) {
     },
     vertexShader: RING_VERT, fragmentShader: RING_FRAG,
     transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+    // depthTest against the solid core: the far half of each orbit is hidden by
+    // the body it orbits. Without this the three rings are just overlapping
+    // ellipses and the eye has no way to order them in space.
+    depthTest: true,
     side: THREE.DoubleSide,
   });
   const r = new THREE.Mesh(new THREE.TorusGeometry(radius, tube, 6, 160), mat);

@@ -173,12 +173,6 @@ function renderDock() {
     b.onclick = () => (open.has(def.id) ? closePanel(def.id) : openPanel(def.id));
     list.appendChild(b);
 
-    const d = document.createElement("span");
-    d.className = "mode-dot";
-    d.dataset.panel = def.id;
-    d.textContent = def.title;
-    d.onclick = () => openPanel(def.id);
-    modeDots.appendChild(d);
   }
   list.addEventListener("scroll", moveIndicator, { passive: true });
   sync();
@@ -194,13 +188,27 @@ function moveIndicator() {
 }
 
 function sync() {
+  // Everything that recedes on an idle screen keys off this one flag.
+  document.body.classList.toggle("busy", open.size > 0);
   document.querySelectorAll(".dock-btn").forEach((b) => {
     const isOpen = open.has(b.dataset.panel);
     b.classList.toggle("open", isOpen);
     b.classList.toggle("active", isOpen && b.dataset.panel === activeId);
   });
-  document.querySelectorAll(".mode-dot").forEach((d) =>
-    d.classList.toggle("active", open.has(d.dataset.panel)));
+  // The status bar shows only what is actually OPEN, and only as a name. With
+  // nothing open it is empty — the whole point is that an idle screen is the
+  // universe and nothing else.
+  modeDots.innerHTML = "";
+  for (const id of open.keys()) {
+    const def = registry.get(id);
+    if (!def) continue;
+    const d = document.createElement("span");
+    d.className = "mode-dot active";
+    d.dataset.panel = id;
+    d.textContent = def.title;
+    d.onclick = () => focus(id);
+    modeDots.appendChild(d);
+  }
   moveIndicator();
 }
 
