@@ -104,6 +104,19 @@ def shot(url: str, out: str, wait: float = 6.0, js: str = "",
             cmd("Emulation.setDeviceMetricsOverride", {
                 "width": width, "height": height,
                 "deviceScaleFactor": 1, "mobile": False})
+            # Capture page errors from the very first script. A module that
+            # throws on import leaves no trace in a screenshot — the feature is
+            # simply absent — so this is the difference between "it broke" and
+            # a name and a line number.
+            cmd("Page.addScriptToEvaluateOnNewDocument", {"source": (
+                "window.__errs=[];"
+                "addEventListener('error',e=>__errs.push("
+                "  (e.message||'')+' @ '+(e.filename||'')+':'+(e.lineno||0)));"
+                "addEventListener('unhandledrejection',e=>__errs.push("
+                "  'unhandled: '+(e.reason&&e.reason.message||e.reason)));"
+                "['error','warn'].forEach(k=>{const o=console[k];"
+                "  console[k]=(...a)=>{__errs.push(k+': '+a.join(' '));o(...a)};});"
+            )})
             if pin:
                 # Seed the code BEFORE any script runs, or bus.js raises the
                 # lock screen and we photograph a keypad instead of the stage.

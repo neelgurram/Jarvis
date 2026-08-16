@@ -29,6 +29,7 @@ import { T, onTheme } from "../../core/theme.js";
 import { Quality } from "../../core/quality.js";
 import { Spring } from "../../core/spring.js";
 import { scene, camera, onFrame, raycast } from "../stage.js";
+import { buildReactor } from "./reactor.js";
 import {
   CORE_VERT, CORE_FRAG, SHELL_VERT, SHELL_FRAG,
   CORONA_VERT, CORONA_FRAG, RING_VERT, RING_FRAG,
@@ -153,7 +154,7 @@ function buildCorona() {
   }));
   corona.renderOrder = 4;
   // In NEBULA this cloud IS the object; in SPHERE it only hazed the silhouette.
-  corona.visible = nebula;
+  corona.visible = nebula && T.orbStyle !== "reactor";
   group.add(corona);
 }
 
@@ -184,6 +185,19 @@ function ring(radius, tube, tiltX, tiltZ, opacity, speed, phase, heads) {
 // vanished against the halo; these are the strongest shape cue the orb has,
 // so they are bold enough to actually read as orbits around a core.
 const NEB = T.orbStyle === "nebula";
+const RCT = T.orbStyle === "reactor";
+
+/* ---------- REACTOR style ----------
+   A machined assembly replaces the cloud entirely: discrete parts with hard
+   edges that occlude each other, instead of a sum of gradients that cannot.
+   It shares the uniform block, so the voice envelope and state colours below
+   drive it with no extra wiring. */
+const reactor = RCT ? buildReactor(U) : null;
+if (reactor) {
+  group.add(reactor.group);
+  window.__reactor = reactor;   // verification handle
+  core.visible = false;      // the reactor has its own lens
+}
 const RING_R = NEB ? 1.22 : 1.06;
 // Tube thickness and opacity are the whole difference between "glowing orbital
 // filament" and "plastic hula hoop". Additive blending compounds: at opacity
@@ -197,6 +211,8 @@ const rings = [
   ring(RING_R, RING_T * 0.9,  Math.PI / 2, Math.PI / 3,       RING_O * 0.9, -0.21, 0.37, 1),
   ring(RING_R, RING_T * 0.9,  Math.PI / 2, (2 * Math.PI) / 3, RING_O * 0.9,  0.23, 0.71, 1),
 ];
+// The reactor brings its own gimbal armature; the glowing hoops are cloud-era.
+if (RCT) for (const r of rings) r.visible = false;
 
 /* ---------- layer 5: ground contact pool ----------
    Lives in world space (NOT parented to the orb) so it stays welded to the
@@ -242,8 +258,17 @@ function glowLayer(size, width, gain, order) {
 // it in lets the core stay hot while the structure around it survives.
 // NEBULA keeps only a tight bloom on the nucleus: a wide halo would flatten
 // the ember cloud into a smooth blob, which is the exact failure mode here.
-const glowAtmos = glowLayer(NEB ? 2.6 : 3.6, NEB ? 2.6 : 2.1, NEB ? 0.24 : 0.42, -3);
-const glowCore  = glowLayer(NEB ? 0.9 : 1.9, 3.0, NEB ? 0.80 : 0.90, -2);
+// REACTOR: the halo is sized and weighted for a cloud. Left as-is it dumps a
+// wide gold fog over the assembly, filling the dark gaps between the parts and
+// undoing the hard edges the design is built on. It stays only as a faint bloom
+// seat behind the lens.
+const glowAtmos = glowLayer(
+  RCT ? 1.9 : (NEB ? 2.6 : 3.6),
+  RCT ? 3.2 : (NEB ? 2.6 : 2.1),
+  RCT ? 0.07 : (NEB ? 0.24 : 0.42), -3);
+const glowCore = glowLayer(
+  RCT ? 0.55 : (NEB ? 0.9 : 1.9), 3.0,
+  RCT ? 0.34 : (NEB ? 0.80 : 0.90), -2);
 
 /* ---------- equator: 64 radial FFT bars ---------- */
 const BAR_COUNT = 64;
@@ -258,7 +283,7 @@ bars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 bars.frustumCulled = false;
 // The FFT equator reads as a jagged band slicing the cloud in half at ambient
 // scale — the reference has no such ring, only the cloud and the orbitals.
-bars.visible = !NEB;
+bars.visible = !NEB && !RCT;
 group.add(bars);
 {
   // static per-bar tint: warm at the bass end, cool at the treble end. Set once
@@ -511,6 +536,7 @@ onFrame((dt, t) => {
   const gz = posSpring.z.value + Math.cos(t * 0.27) * 0.03;
   group.position.set(gx, gy, gz);
   group.scale.setScalar(sScale.value);
+  reactor?.update(dt, t, camera);
 
   // ---- glow halos: follow the orb in world space, always face the camera.
   // Scale breathes with voice level so the light visibly swells when he speaks.

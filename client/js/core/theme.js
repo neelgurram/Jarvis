@@ -36,7 +36,7 @@ const THEMES = {
     // NEBULA: the reference is not a smooth ball. It is a granular cloud of
     // glowing embers with three bright orbital loops through it and a white
     // point at the centre — an atom drawn as a star cluster.
-    orbStyle: "nebula",
+    orbStyle: "reactor",
     ringColor: 0xffd76a,  // loops read BRIGHTER than the cloud they cross
     cloudColor: 0xff7a14,
     cloudDensity: 6.0,    // x the base particle budget
