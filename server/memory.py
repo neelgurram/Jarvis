@@ -49,6 +49,19 @@ CREATE TABLE IF NOT EXISTS study_log (
     note   TEXT NOT NULL DEFAULT '',
     ts     REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS review_cards (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    topic      TEXT NOT NULL,
+    question   TEXT NOT NULL,
+    answer     TEXT NOT NULL,
+    source     TEXT NOT NULL DEFAULT '',
+    ease       REAL NOT NULL DEFAULT 2.5,
+    interval_d REAL NOT NULL DEFAULT 0,
+    due        REAL NOT NULL,
+    reps       INTEGER NOT NULL DEFAULT 0,
+    lapses     INTEGER NOT NULL DEFAULT 0,
+    ts         REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS boards (
     name     TEXT PRIMARY KEY,
     ops_json TEXT NOT NULL,
@@ -344,6 +357,112 @@ class Memory:
                 (str(topic), str(status), str(note), time.time()),
             )
             self._db.commit()
+
+    # ------------------------------------------------------- review cards
+    # Spaced repetition (SM-2 family). Retrieval practice and spaced review are
+    # the two best-evidenced study techniques there are; re-reading notes is
+    # one of the worst. So JARVIS quizzes rather than re-explains, and brings
+    # each item back exactly when it is about to fade.
+    def card_add(self, topic: str, question: str, answer: str,
+                 source: str = "") -> bool:
+        """Add a card unless an identical question already exists."""
+        q = (question or "").strip()
+        a = (answer or "").strip()
+        if not q or not a:
+            return False
+        now = time.time()
+        with self._lock:
+            dup = self._db.execute(
+                "SELECT 1 FROM review_cards WHERE question = ? LIMIT 1", (q,)
+            ).fetchone()
+            if dup:
+                return False
+            self._db.execute(
+                "INSERT INTO review_cards (topic, question, answer, source, due, ts)"
+                " VALUES (?, ?, ?, ?, ?, ?)",
+                (str(topic)[:120], q[:500], a[:800], str(source)[:120], now, now),
+            )
+            self._db.commit()
+        return True
+
+    def cards_due(self, limit: int = 12, topic: str | None = None) -> list[dict]:
+        """Cards ready for review, soonest-due first."""
+        now = time.time()
+        with self._lock:
+            if topic:
+                rows = self._db.execute(
+                    "SELECT * FROM review_cards WHERE due <= ? AND topic LIKE ?"
+                    " ORDER BY due ASC LIMIT ?",
+                    (now, f"%{topic}%", max(1, int(limit))),
+                ).fetchall()
+            else:
+                rows = self._db.execute(
+                    "SELECT * FROM review_cards WHERE due <= ? ORDER BY due ASC"
+                    " LIMIT ?", (now, max(1, int(limit))),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def card_grade(self, card_id: int, correct: bool, easy: bool = False) -> dict:
+        """Reschedule a card from how it went. Returns the updated row.
+
+        Wrong answers go back to the start of the ladder — the point of the
+        method is that forgetting resets the clock, otherwise a card you keep
+        failing drifts out of sight.
+        """
+        with self._lock:
+            row = self._db.execute(
+                "SELECT * FROM review_cards WHERE id = ?", (int(card_id),)
+            ).fetchone()
+            if not row:
+                return {}
+            ease = float(row["ease"] or 2.5)
+            interval = float(row["interval_d"] or 0)
+            reps = int(row["reps"] or 0)
+            lapses = int(row["lapses"] or 0)
+
+            if not correct:
+                lapses += 1
+                reps = 0
+                interval = 0.007          # ~10 minutes: see it again this session
+                ease = max(1.3, ease - 0.2)
+            else:
+                reps += 1
+                ease = min(2.8, ease + (0.15 if easy else 0.0))
+                if reps == 1:
+                    interval = 1.0
+                elif reps == 2:
+                    interval = 3.0
+                else:
+                    interval = min(365.0, interval * ease)
+            due = time.time() + interval * 86400
+            self._db.execute(
+                "UPDATE review_cards SET ease=?, interval_d=?, due=?, reps=?,"
+                " lapses=? WHERE id=?",
+                (ease, interval, due, reps, lapses, int(card_id)),
+            )
+            self._db.commit()
+            row = self._db.execute(
+                "SELECT * FROM review_cards WHERE id = ?", (int(card_id),)
+            ).fetchone()
+        return dict(row) if row else {}
+
+    def card_stats(self) -> dict:
+        now = time.time()
+        with self._lock:
+            total = self._db.execute(
+                "SELECT COUNT(*) AS n FROM review_cards").fetchone()["n"]
+            due = self._db.execute(
+                "SELECT COUNT(*) AS n FROM review_cards WHERE due <= ?",
+                (now,)).fetchone()["n"]
+            learned = self._db.execute(
+                "SELECT COUNT(*) AS n FROM review_cards WHERE reps >= 3"
+            ).fetchone()["n"]
+            weak = self._db.execute(
+                "SELECT topic, SUM(lapses) AS l FROM review_cards"
+                " GROUP BY topic HAVING l > 0 ORDER BY l DESC LIMIT 5"
+            ).fetchall()
+        return {"total": total, "due": due, "learned": learned,
+                "weak_topics": [{"topic": r["topic"], "lapses": r["l"]} for r in weak]}
 
     def study_summary(self) -> dict:
         """Per-topic counts of covered/struggled entries for tutor continuity."""

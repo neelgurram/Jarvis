@@ -34,6 +34,11 @@ agent = None  # server.agent.Agent — the tool-using brain behind the fall-thro
 # parts: [...]}) — the parts list feeds the LLM edit translator.
 _holo = {"object": None, "parts": []}
 
+# True while a spaced-repetition review is running. Everything the user says
+# during a review is an ANSWER to the question just asked — "the mitochondria"
+# has to be marked, not answered as a fresh question.
+_reviewing = False
+
 # How many past messages the brain sees. Ten was two or three exchanges — he
 # genuinely forgot what you said five turns ago, which is most of why he felt
 # like he had no memory of the conversation.
@@ -169,6 +174,40 @@ async def on_chat_user(topic: str, data) -> None:
         await bus.publish(
             "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
         )
+        return
+
+    # STUDY by voice. Above the brain on purpose: mid-review, everything you
+    # say is an ANSWER to the question he just asked, not a new request — so
+    # "the mitochondria" must be marked, never treated as conversation.
+    global _reviewing
+    st = re.search(
+        r"\b(?:(?P<start>review (?:my )?(?:cards|deck|notes)|quiz me|test me|"
+        r"study (?:time|with me)|drill me)"
+        r"|(?P<stats>how (?:many cards|am i doing)|study stats|my progress)"
+        r"|(?P<skip>skip (?:that|this|it))"
+        r"|(?P<stop>stop (?:the )?(?:review|quiz|studying)|i'?m done studying))\b",
+        text, re.I,
+    )
+    if st:
+        if st.group("stop"):
+            _reviewing = False
+            await bus.publish("study.command", {"action": "stats"})
+        elif st.group("stats"):
+            await bus.publish("study.command", {"action": "stats"})
+        elif st.group("skip"):
+            await bus.publish("study.command", {"action": "skip"})
+        else:
+            _reviewing = True
+            m = re.search(r"\bon\s+([a-z][a-z0-9 ]{2,40})$", text, re.I)
+            await bus.publish("study.command", {
+                "action": "review", "topic": m.group(1).strip() if m else ""})
+        if memory:
+            memory.add_message("user", text, session)
+        return
+    if _reviewing:
+        await bus.publish("study.command", {"action": "answer", "text": text})
+        if memory:
+            memory.add_message("user", text, session)
         return
 
     # Look/theme switch by voice.
@@ -966,6 +1005,14 @@ async def on_memory_command(topic: str, data) -> None:
         log.exception("memory command failed: %r", data)
 
 
+async def on_study_state(topic: str, data) -> None:
+    """Leave review mode when the deck runs out, so the next thing you say is
+    a normal request again."""
+    global _reviewing
+    if isinstance(data, dict) and data.get("card") is None:
+        _reviewing = False
+
+
 async def on_holo_state(topic: str, data) -> None:
     _holo["object"] = (data or {}).get("object")
     parts = (data or {}).get("parts")
@@ -980,3 +1027,4 @@ def wire() -> None:
     bus.subscribe("client.hello", on_client_hello)
     bus.subscribe("hologram.state", on_holo_state)
     bus.subscribe("memory.command", on_memory_command)
+    bus.subscribe("study.state", on_study_state)

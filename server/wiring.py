@@ -17,6 +17,7 @@ router = None
 resource_monitor = None
 smart_home = None
 lecture = None
+study = None
 lab = None
 tutor = None
 teaching = None
@@ -37,7 +38,7 @@ agent = None
 
 
 async def startup(bus) -> None:
-    global memory, budget, router, resource_monitor, smart_home, lab, tutor, lecture, \
+    global memory, budget, router, resource_monitor, smart_home, lab, tutor, lecture, study, \
         teaching, style_clone, voice_pipeline, proactive, computer_control, \
         desktop_control, research, simulation, scenario, design_loop, code_lab, \
         rnd_mode, design, edit_store, agent
@@ -201,6 +202,14 @@ async def startup(bus) -> None:
         log.info("class assistant online — lecture capture + note taking")
     except Exception:
         log.exception("class assistant failed to start")
+
+    try:
+        from .study import Study
+
+        study = Study(memory=memory, router=router)
+        log.info("study engine online — spaced repetition + retrieval practice")
+    except Exception:
+        log.exception("study engine failed to start")
 
     try:
         from .lab import Lab
