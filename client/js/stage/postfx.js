@@ -80,12 +80,8 @@ composer.addPass(new RenderPass(scene, camera));
 // qualified, so the render stayed razor-sharp and looked like clean CGI. The
 // threshold now sits below the body of the image and the strength is roughly
 // tripled, so light spills the way it does through a lens.
-// The reference is CRISP. Its orbital lines have hard, readable edges and only
-// the nucleus and the hottest parts of the lines actually bleed. Cranking bloom
-// to make everything glow turned the whole object to mush — the opposite error
-// from leaving the threshold so high that nothing bloomed at all.
 const bloom = new UnrealBloomPass(
-  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.48, 0.66, 0.72
+  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.40, 0.62, 0.85
 );
 composer.addPass(bloom);
 composer.addPass(new OutputPass());

@@ -55,10 +55,15 @@ const group = new THREE.Group();
 // centred and close, filling the view like a sun you are floating in front of.
 // It only becomes a small object in the corner once you ask for something —
 // then SENTINEL takes over and the stage belongs to what you asked for.
-const HOME = new THREE.Vector3(0, 1.45, 1.6);
+// SPHERE is the original glowing ball and keeps its original framing: sitting
+// back on the plate at its own size. The forward, oversized placement below was
+// added for the ember/atom styles, which had to fill the frame to read at all.
+const SPH = T.orbStyle === "sphere";
+const HOME = SPH ? new THREE.Vector3(0, 2.45, -2.2)
+                 : new THREE.Vector3(0, 1.45, 1.6);
 const SENTINEL = new THREE.Vector3(-3.4, 2.8, -2.6);
-const AMBIENT_SCALE = 1.62;   // idle: fills the frame, orbitals still whole
-const BUSY_SCALE = 0.55;      // something is up: get out of the way
+const AMBIENT_SCALE = SPH ? 1.0 : 1.62;
+const BUSY_SCALE = SPH ? 0.6 : 0.55;
 group.position.copy(HOME);
 scene.add(group);
 
@@ -92,7 +97,7 @@ const core = new THREE.Mesh(
 // The core must be drawn BEFORE anything that should be hidden by it — a depth
 // test can only occlude against depth already in the buffer. It used to render
 // after the rings, so its depthWrite bought nothing.
-core.renderOrder = 0;
+core.renderOrder = SPH ? 2 : 0;
 // NEBULA has no solid body: the object IS the ember cloud, with only a hot
 // point where the nucleus sits. A full 0.46 sphere here reads as a ball with
 // dust around it — which is precisely what the reference is not.
@@ -239,15 +244,17 @@ if (star) {
   window.__star = star;      // verification handle
   core.visible = false;
 }
+// The original three: different radii, different tilts, different sweep speeds
+// and one double-headed. The single-radius trio that replaced them was tuned
+// for the ember cloud and reads as a birdcage around a solid ball.
 const RING_R = NEB ? 1.22 : 1.06;
-// Tube thickness and opacity are the whole difference between "glowing orbital
-// filament" and "plastic hula hoop". Additive blending compounds: at opacity
-// 1.25 a 3 cm tube stacked its own far side onto its near side and clipped to
-// flat white. Thin and translucent lets the ember cloud show THROUGH the ring,
-// which is what makes it read as light rather than a solid object.
 const RING_T = NEB ? 0.011 : 0.016;
 const RING_O = NEB ? 0.50 : 0.85;
-const rings = [
+const rings = SPH ? [
+  ring(1.00, 0.0065, Math.PI / 2.2,  0.30,          0.55,  0.28, 0.00, 1),
+  ring(1.14, 0.0045, Math.PI / 1.7, -0.50,          0.40, -0.19, 0.37, 2),
+  ring(0.88, 0.0040, 0.40,           Math.PI / 2.6, 0.44,  0.24, 0.71, 1),
+] : [
   ring(RING_R, RING_T,        Math.PI / 2, 0,                 RING_O,        0.26, 0.00, 1),
   ring(RING_R, RING_T * 0.9,  Math.PI / 2, Math.PI / 3,       RING_O * 0.9, -0.21, 0.37, 1),
   ring(RING_R, RING_T * 0.9,  Math.PI / 2, (2 * Math.PI) / 3, RING_O * 0.9,  0.23, 0.71, 1),
@@ -306,12 +313,12 @@ function glowLayer(size, width, gain, order) {
 // STAR carries its own limb and flare; the sphere-tier halo washed a pale
 // cream veil over the whole body and buried the granulation under it.
 const glowAtmos = glowLayer(
-  RCT ? 1.9 : STR ? 2.4 : ATM ? 3.0 : BLB ? 2.2 : (NEB ? 2.6 : 3.6),
-  RCT ? 3.2 : STR ? 2.6 : ATM ? 2.4 : (NEB ? 2.6 : 2.1),
-  RCT ? 0.07 : STR ? 0.10 : ATM ? 0.16 : BLB ? 0.05 : (NEB ? 0.24 : 0.42), -3);
+  RCT ? 1.9 : STR ? 2.4 : ATM ? 3.0 : BLB ? 2.2 : SPH ? 6.4 : (NEB ? 2.6 : 3.6),
+  RCT ? 3.2 : STR ? 2.6 : ATM ? 2.4 : SPH ? 1.7 : (NEB ? 2.6 : 2.1),
+  RCT ? 0.07 : STR ? 0.10 : ATM ? 0.16 : BLB ? 0.05 : SPH ? 0.60 : (NEB ? 0.24 : 0.42), -3);
 const glowCore = glowLayer(
-  RCT ? 0.55 : STR ? 1.05 : ATM ? 0.8 : BLB ? 0.9 : (NEB ? 0.9 : 1.9), 3.0,
-  RCT ? 0.34 : STR ? 0.16 : ATM ? 0.10 : BLB ? 0.06 : (NEB ? 0.80 : 0.90), -2);
+  RCT ? 0.55 : STR ? 1.05 : ATM ? 0.8 : BLB ? 0.9 : SPH ? 2.6 : (NEB ? 0.9 : 1.9), SPH ? 2.9 : 3.0,
+  RCT ? 0.34 : STR ? 0.16 : ATM ? 0.10 : BLB ? 0.06 : SPH ? 1.00 : (NEB ? 0.80 : 0.90), -2);
 
 /* ---------- equator: 64 radial FFT bars ---------- */
 const BAR_COUNT = 64;

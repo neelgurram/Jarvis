@@ -343,11 +343,11 @@ void main() {
 
 const nebulaUniforms = {
   uTime: { value: 0 },
-  // The reference field is DEEP BLUE-PURPLE, not warm. An orange haze behind an
-  // orange object erases the silhouette — the object only reads because the
-  // space around it is the opposite temperature.
-  uWarm: { value: new THREE.Color(0x6b3a5e) },
-  uCool: { value: new THREE.Color(0x1a2352) },
+  // Back to theme-derived. These were pinned to a blue-purple for the atom
+  // build; left hardcoded they would put a cold field behind SOLAR's amber.
+  // (ICE disables the skydome outright — its starCount is below the gate.)
+  uWarm: { value: new THREE.Color(T.glow) },
+  uCool: { value: new THREE.Color(T.grid) },
   uGain: { value: T.starCount > 3000 ? 0.26 : 0.0 },
 };
 const nebula = new THREE.Mesh(

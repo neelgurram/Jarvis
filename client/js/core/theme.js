@@ -65,7 +65,9 @@ const THEMES = {
 };
 
 const KEY = "jarvis.theme";
-let active = "solar";
+// ICE is the original look — a cyan glowing sphere. SOLAR (amber) and the
+// styles built for it stay available, but this is the default again.
+let active = "ice";
 try {
   const saved = localStorage.getItem(KEY);
   if (saved && THEMES[saved]) active = saved;
@@ -84,13 +86,13 @@ export const T = { ...THEMES[active] };
 //   sphere   the original solid lit ball
 // ?orb=<name> for one look, and it sticks until changed so a reload keeps it.
 export const ORB_STYLES = ["blob", "atom", "nebula", "star", "reactor", "sphere"];
+// Not sticky. Persisting the last ?orb= meant a style tried once stayed pinned
+// forever, and the theme's own choice could never come back without clearing
+// storage — which is exactly the trap you do not want on a default.
 try {
-  const want = new URLSearchParams(location.search).get("orb")
-    || localStorage.getItem("jarvis.orbStyle");
-  if (want && ORB_STYLES.includes(want)) {
-    T.orbStyle = want;
-    localStorage.setItem("jarvis.orbStyle", want);
-  }
+  const want = new URLSearchParams(location.search).get("orb");
+  if (want && ORB_STYLES.includes(want)) T.orbStyle = want;
+  localStorage.removeItem("jarvis.orbStyle");
 } catch { /* private mode — the theme default stands */ }
 
 const listeners = [];
