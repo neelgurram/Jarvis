@@ -345,7 +345,7 @@ const nebulaUniforms = {
   uTime: { value: 0 },
   uWarm: { value: new THREE.Color(T.glow).multiplyScalar(1.0) },
   uCool: { value: new THREE.Color(T.grid).multiplyScalar(1.0) },
-  uGain: { value: T.starCount > 3000 ? 0.42 : 0.0 },
+  uGain: { value: T.starCount > 3000 ? 0.15 : 0.0 },
 };
 const nebula = new THREE.Mesh(
   new THREE.SphereGeometry(90, 32, 24),
@@ -391,7 +391,16 @@ export function setEmitterStrength(v) {
   strengthTarget = Math.max(0, Math.min(1.4, v || 0));
 }
 
-export const stageEnvironment = { setStageFocus, setEmitterStrength };
+/** Hide the holo-table entirely. The reference is an object in SPACE — a
+    bright orange floor grid under it is what made every orb read as a
+    videogame prop rather than something floating in the dark. */
+export function setStageFloor(on) {
+  floor.visible = on;
+  cone.visible = on;
+  if (dust) dust.visible = on;
+}
+
+export const stageEnvironment = { setStageFocus, setEmitterStrength, setStageFloor };
 
 /* The plate reacts to whichever projector is live: the pool slides under the
    subject and the beam comes up. Wired on the bus rather than by importing the
