@@ -36,7 +36,7 @@ const THEMES = {
     // NEBULA: the reference is not a smooth ball. It is a granular cloud of
     // glowing embers with three bright orbital loops through it and a white
     // point at the centre — an atom drawn as a star cluster.
-    orbStyle: "reactor",
+    orbStyle: "nebula",
     ringColor: 0xffd76a,  // loops read BRIGHTER than the cloud they cross
     cloudColor: 0xff7a14,
     cloudDensity: 6.0,    // x the base particle budget
@@ -74,6 +74,24 @@ try {
 // Live palette. Modules hold a reference to THIS object, and set() mutates it
 // in place, so a theme switch reaches everything without re-importing.
 export const T = { ...THEMES[active] };
+
+// ORB STYLE OVERRIDE, for judging them side by side instead of shipping one at
+// a time and asking "better?". Four are implemented and they are genuinely
+// different objects, not tunings of each other:
+//   nebula   an ember cloud with orbital filaments
+//   star     a burning sphere inside a molten halo
+//   reactor  a machined arc-reactor assembly, hard edges and discrete parts
+//   sphere   the original solid lit ball
+// ?orb=<name> for one look, and it sticks until changed so a reload keeps it.
+export const ORB_STYLES = ["nebula", "star", "reactor", "sphere"];
+try {
+  const want = new URLSearchParams(location.search).get("orb")
+    || localStorage.getItem("jarvis.orbStyle");
+  if (want && ORB_STYLES.includes(want)) {
+    T.orbStyle = want;
+    localStorage.setItem("jarvis.orbStyle", want);
+  }
+} catch { /* private mode — the theme default stands */ }
 
 const listeners = [];
 

@@ -30,6 +30,7 @@ import { Quality } from "../../core/quality.js";
 import { Spring } from "../../core/spring.js";
 import { scene, camera, onFrame, raycast } from "../stage.js";
 import { buildReactor } from "./reactor.js";
+import { buildStar } from "./star.js";
 import {
   CORE_VERT, CORE_FRAG, SHELL_VERT, SHELL_FRAG,
   CORONA_VERT, CORONA_FRAG, RING_VERT, RING_FRAG,
@@ -154,7 +155,7 @@ function buildCorona() {
   }));
   corona.renderOrder = 4;
   // In NEBULA this cloud IS the object; in SPHERE it only hazed the silhouette.
-  corona.visible = nebula && T.orbStyle !== "reactor";
+  corona.visible = nebula && T.orbStyle !== "reactor" && T.orbStyle !== "star";
   group.add(corona);
 }
 
@@ -198,6 +199,18 @@ if (reactor) {
   window.__reactor = reactor;   // verification handle
   core.visible = false;      // the reactor has its own lens
 }
+
+/* ---------- STAR style ----------
+   Built from the reference recording: a burning sphere with a hot core, two
+   bright great circles on its surface, and a starburst on the middle. It owns
+   the whole presence, so every cloud-era layer stands down. */
+const STR = T.orbStyle === "star";
+const star = STR ? buildStar(U) : null;
+if (star) {
+  group.add(star.group);
+  window.__star = star;      // verification handle
+  core.visible = false;
+}
 const RING_R = NEB ? 1.22 : 1.06;
 // Tube thickness and opacity are the whole difference between "glowing orbital
 // filament" and "plastic hula hoop". Additive blending compounds: at opacity
@@ -212,7 +225,7 @@ const rings = [
   ring(RING_R, RING_T * 0.9,  Math.PI / 2, (2 * Math.PI) / 3, RING_O * 0.9,  0.23, 0.71, 1),
 ];
 // The reactor brings its own gimbal armature; the glowing hoops are cloud-era.
-if (RCT) for (const r of rings) r.visible = false;
+if (RCT || STR) for (const r of rings) r.visible = false;
 
 /* ---------- layer 5: ground contact pool ----------
    Lives in world space (NOT parented to the orb) so it stays welded to the
@@ -262,13 +275,15 @@ function glowLayer(size, width, gain, order) {
 // wide gold fog over the assembly, filling the dark gaps between the parts and
 // undoing the hard edges the design is built on. It stays only as a faint bloom
 // seat behind the lens.
+// STAR carries its own limb and flare; the sphere-tier halo washed a pale
+// cream veil over the whole body and buried the granulation under it.
 const glowAtmos = glowLayer(
-  RCT ? 1.9 : (NEB ? 2.6 : 3.6),
-  RCT ? 3.2 : (NEB ? 2.6 : 2.1),
-  RCT ? 0.07 : (NEB ? 0.24 : 0.42), -3);
+  RCT ? 1.9 : STR ? 2.4 : (NEB ? 2.6 : 3.6),
+  RCT ? 3.2 : STR ? 2.6 : (NEB ? 2.6 : 2.1),
+  RCT ? 0.07 : STR ? 0.10 : (NEB ? 0.24 : 0.42), -3);
 const glowCore = glowLayer(
-  RCT ? 0.55 : (NEB ? 0.9 : 1.9), 3.0,
-  RCT ? 0.34 : (NEB ? 0.80 : 0.90), -2);
+  RCT ? 0.55 : STR ? 1.05 : (NEB ? 0.9 : 1.9), 3.0,
+  RCT ? 0.34 : STR ? 0.16 : (NEB ? 0.80 : 0.90), -2);
 
 /* ---------- equator: 64 radial FFT bars ---------- */
 const BAR_COUNT = 64;
@@ -283,7 +298,7 @@ bars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 bars.frustumCulled = false;
 // The FFT equator reads as a jagged band slicing the cloud in half at ambient
 // scale — the reference has no such ring, only the cloud and the orbitals.
-bars.visible = !NEB && !RCT;
+bars.visible = !NEB && !RCT && !STR;
 group.add(bars);
 {
   // static per-bar tint: warm at the bass end, cool at the treble end. Set once
@@ -537,6 +552,7 @@ onFrame((dt, t) => {
   group.position.set(gx, gy, gz);
   group.scale.setScalar(sScale.value);
   reactor?.update(dt, t, camera);
+  star?.update(dt, t, camera);
 
   // ---- glow halos: follow the orb in world space, always face the camera.
   // Scale breathes with voice level so the light visibly swells when he speaks.
