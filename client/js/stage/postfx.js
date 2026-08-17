@@ -74,8 +74,18 @@ const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
 
 // (resolution, strength, radius, threshold)
+// The reference is a phone camera pointed at a monitor: EVERY lit thing bleeds
+// into what is next to it, and that optical bloom is a large part of why it
+// reads as beautiful rather than as geometry. At threshold 0.85 almost nothing
+// qualified, so the render stayed razor-sharp and looked like clean CGI. The
+// threshold now sits below the body of the image and the strength is roughly
+// tripled, so light spills the way it does through a lens.
+// The reference is CRISP. Its orbital lines have hard, readable edges and only
+// the nucleus and the hottest parts of the lines actually bleed. Cranking bloom
+// to make everything glow turned the whole object to mush — the opposite error
+// from leaving the threshold so high that nothing bloomed at all.
 const bloom = new UnrealBloomPass(
-  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.40, 0.62, 0.85
+  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.62, 0.70, 0.58
 );
 composer.addPass(bloom);
 composer.addPass(new OutputPass());

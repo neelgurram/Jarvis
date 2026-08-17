@@ -579,15 +579,22 @@ onFrame((dt, t) => {
   glowCore.quaternion.copy(camera.quaternion);
   glowCore.scale.setScalar(halo);
 
-  // drifting rotation on all three axes — an orb that only spins on Y is a ball
-  group.rotation.y += dt * (0.16 + sEnergy.value * 0.22);
-  _drift.set(
-    Math.sin(t * 0.17) * 0.16,
-    group.rotation.y,
-    Math.sin(t * 0.13 + 1.7) * 0.12
-  );
-  group.rotation.x = _drift.x;
-  group.rotation.z = _drift.z;
+  // Drifting rotation on all three axes — an orb that only spins on Y is a ball.
+  // NOT for ATOM. Its orbits are a flat emblem in the XY plane, so a continuous
+  // Y spin turns that plane edge-on and all three ellipses collapse onto each
+  // other into a single vertical line — which looked like the fan was never
+  // applied at all, when in fact the carriers were correctly at 0/60/120 the
+  // whole time. This also stomped the atom's own z drift every frame.
+  if (!ATM) {
+    group.rotation.y += dt * (0.16 + sEnergy.value * 0.22);
+    _drift.set(
+      Math.sin(t * 0.17) * 0.16,
+      group.rotation.y,
+      Math.sin(t * 0.13 + 1.7) * 0.12
+    );
+    group.rotation.x = _drift.x;
+    group.rotation.z = _drift.z;
+  }
 
   // ---- ground pool tracks the orb in world space
   const gs = sScale.value;

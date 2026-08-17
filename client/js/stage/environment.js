@@ -343,9 +343,12 @@ void main() {
 
 const nebulaUniforms = {
   uTime: { value: 0 },
-  uWarm: { value: new THREE.Color(T.glow).multiplyScalar(1.0) },
-  uCool: { value: new THREE.Color(T.grid).multiplyScalar(1.0) },
-  uGain: { value: T.starCount > 3000 ? 0.15 : 0.0 },
+  // The reference field is DEEP BLUE-PURPLE, not warm. An orange haze behind an
+  // orange object erases the silhouette — the object only reads because the
+  // space around it is the opposite temperature.
+  uWarm: { value: new THREE.Color(0x6b3a5e) },
+  uCool: { value: new THREE.Color(0x1a2352) },
+  uGain: { value: T.starCount > 3000 ? 0.26 : 0.0 },
 };
 const nebula = new THREE.Mesh(
   new THREE.SphereGeometry(90, 32, 24),
