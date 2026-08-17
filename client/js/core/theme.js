@@ -36,7 +36,7 @@ const THEMES = {
     // NEBULA: the reference is not a smooth ball. It is a granular cloud of
     // glowing embers with three bright orbital loops through it and a white
     // point at the centre — an atom drawn as a star cluster.
-    orbStyle: "atom",
+    orbStyle: "blob",
     ringColor: 0xffd76a,  // loops read BRIGHTER than the cloud they cross
     cloudColor: 0xff7a14,
     cloudDensity: 6.0,    // x the base particle budget
@@ -83,7 +83,7 @@ export const T = { ...THEMES[active] };
 //   reactor  a machined arc-reactor assembly, hard edges and discrete parts
 //   sphere   the original solid lit ball
 // ?orb=<name> for one look, and it sticks until changed so a reload keeps it.
-export const ORB_STYLES = ["atom", "nebula", "star", "reactor", "sphere"];
+export const ORB_STYLES = ["blob", "atom", "nebula", "star", "reactor", "sphere"];
 try {
   const want = new URLSearchParams(location.search).get("orb")
     || localStorage.getItem("jarvis.orbStyle");

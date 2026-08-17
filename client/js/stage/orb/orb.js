@@ -32,6 +32,7 @@ import { scene, camera, onFrame, raycast } from "../stage.js";
 import { buildReactor } from "./reactor.js";
 import { buildStar } from "./star.js";
 import { buildAtom } from "./atom.js";
+import { buildBlob } from "./blob.js";
 import { setStageFloor } from "../environment.js";
 import {
   CORE_VERT, CORE_FRAG, SHELL_VERT, SHELL_FRAG,
@@ -157,7 +158,7 @@ function buildCorona() {
   }));
   corona.renderOrder = 4;
   // In NEBULA this cloud IS the object; in SPHERE it only hazed the silhouette.
-  corona.visible = nebula && !["reactor", "star", "atom"].includes(T.orbStyle);
+  corona.visible = nebula && !["reactor", "star", "atom", "blob"].includes(T.orbStyle);
   group.add(corona);
 }
 
@@ -218,6 +219,19 @@ if (atom) {
   setStageFloor(false);
 }
 
+/* ---------- BLOB style ----------
+   One good-looking body in the middle of the screen: morphing on noise,
+   drifting through colour, reacting to his voice. Every other layer stands
+   down, including the holo-table, so nothing competes with it. */
+const BLB = T.orbStyle === "blob";
+const blob = BLB ? buildBlob(U) : null;
+if (blob) {
+  group.add(blob.group);
+  window.__blob = blob;
+  core.visible = false;
+  setStageFloor(false);
+}
+
 const STR = T.orbStyle === "star";
 const star = STR ? buildStar(U) : null;
 if (star) {
@@ -239,7 +253,7 @@ const rings = [
   ring(RING_R, RING_T * 0.9,  Math.PI / 2, (2 * Math.PI) / 3, RING_O * 0.9,  0.23, 0.71, 1),
 ];
 // The reactor brings its own gimbal armature; the glowing hoops are cloud-era.
-if (RCT || STR || ATM) for (const r of rings) r.visible = false;
+if (RCT || STR || ATM || BLB) for (const r of rings) r.visible = false;
 
 /* ---------- layer 5: ground contact pool ----------
    Lives in world space (NOT parented to the orb) so it stays welded to the
@@ -292,12 +306,12 @@ function glowLayer(size, width, gain, order) {
 // STAR carries its own limb and flare; the sphere-tier halo washed a pale
 // cream veil over the whole body and buried the granulation under it.
 const glowAtmos = glowLayer(
-  RCT ? 1.9 : STR ? 2.4 : ATM ? 3.0 : (NEB ? 2.6 : 3.6),
+  RCT ? 1.9 : STR ? 2.4 : ATM ? 3.0 : BLB ? 2.2 : (NEB ? 2.6 : 3.6),
   RCT ? 3.2 : STR ? 2.6 : ATM ? 2.4 : (NEB ? 2.6 : 2.1),
-  RCT ? 0.07 : STR ? 0.10 : ATM ? 0.16 : (NEB ? 0.24 : 0.42), -3);
+  RCT ? 0.07 : STR ? 0.10 : ATM ? 0.16 : BLB ? 0.05 : (NEB ? 0.24 : 0.42), -3);
 const glowCore = glowLayer(
-  RCT ? 0.55 : STR ? 1.05 : ATM ? 0.8 : (NEB ? 0.9 : 1.9), 3.0,
-  RCT ? 0.34 : STR ? 0.16 : ATM ? 0.10 : (NEB ? 0.80 : 0.90), -2);
+  RCT ? 0.55 : STR ? 1.05 : ATM ? 0.8 : BLB ? 0.9 : (NEB ? 0.9 : 1.9), 3.0,
+  RCT ? 0.34 : STR ? 0.16 : ATM ? 0.10 : BLB ? 0.06 : (NEB ? 0.80 : 0.90), -2);
 
 /* ---------- equator: 64 radial FFT bars ---------- */
 const BAR_COUNT = 64;
@@ -312,7 +326,7 @@ bars.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
 bars.frustumCulled = false;
 // The FFT equator reads as a jagged band slicing the cloud in half at ambient
 // scale — the reference has no such ring, only the cloud and the orbitals.
-bars.visible = !NEB && !RCT && !STR && !ATM;
+bars.visible = !NEB && !RCT && !STR && !ATM && !BLB;
 group.add(bars);
 {
   // static per-bar tint: warm at the bass end, cool at the treble end. Set once
@@ -568,6 +582,7 @@ onFrame((dt, t) => {
   reactor?.update(dt, t, camera);
   star?.update(dt, t, camera);
   atom?.update(dt, t, camera);
+  blob?.update(dt, t, camera);
 
   // ---- glow halos: follow the orb in world space, always face the camera.
   // Scale breathes with voice level so the light visibly swells when he speaks.

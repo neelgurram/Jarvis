@@ -85,7 +85,7 @@ composer.addPass(new RenderPass(scene, camera));
 // to make everything glow turned the whole object to mush — the opposite error
 // from leaving the threshold so high that nothing bloomed at all.
 const bloom = new UnrealBloomPass(
-  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.62, 0.70, 0.58
+  new THREE.Vector2(innerWidth / 2, innerHeight / 2), 0.48, 0.66, 0.72
 );
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
