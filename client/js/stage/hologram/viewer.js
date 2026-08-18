@@ -50,10 +50,36 @@ for (let i = 0; i < MOTES; i++) {
   motePos.set([Math.cos(a) * r, Math.random() * 2.6, Math.sin(a) * r], i * 3);
 }
 moteGeo.setAttribute("position", new THREE.BufferAttribute(motePos, 3));
-const motes = new THREE.Points(moteGeo, new THREE.PointsMaterial({
-  color: 0x4de8ff, size: 0.016, transparent: true, opacity: 0.5,
-  blending: THREE.AdditiveBlending, depthWrite: false,
-}));
+// The rise runs on the GPU. It used to be a CPU loop rewriting 270 floats and
+// flagging the whole attribute for re-upload EVERY frame, for a decorative
+// effect — pure per-frame cost that bought nothing.
+const moteMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 } },
+  vertexShader: /* glsl */ `
+    attribute float aRate;
+    uniform float uTime;
+    varying float vA;
+    void main() {
+      vec3 p = position;
+      p.y = mod(p.y + uTime * aRate, 2.7);
+      vA = smoothstep(0.0, 0.4, p.y) * (1.0 - smoothstep(1.9, 2.7, p.y));
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      gl_PointSize = 4.0 / max(-mv.z, 0.5) * 6.0;
+      gl_Position = projectionMatrix * mv;
+    }`,
+  fragmentShader: /* glsl */ `
+    varying float vA;
+    void main() {
+      float d = length(gl_PointCoord - 0.5);
+      if (d > 0.5) discard;
+      gl_FragColor = vec4(vec3(0.30, 0.91, 1.0), (1.0 - d * 2.0) * vA * 0.5);
+    }`,
+  transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+});
+const moteRate = new Float32Array(MOTES);
+for (let i = 0; i < MOTES; i++) moteRate[i] = 0.25 + (i % 5) * 0.06;
+moteGeo.setAttribute("aRate", new THREE.BufferAttribute(moteRate, 1));
+const motes = new THREE.Points(moteGeo, moteMat);
 root.add(motes);
 
 // model mount
@@ -127,7 +153,21 @@ function setSolidLighting(on) {
 const exploder = new Exploder();
 const rig = new FocusRig({ mount, mountHome: MOUNT_HOME, exploder, camera });
 const scaleSpring = new Spring(1, 60, 14);
-const appearSpring = new Spring(0, 55, 13);
+// Snappier, and deliberately under-damped so it overshoots a touch and
+// settles. At 55/13 it took ~0.6s to do nothing but scale up uniformly,
+// which is what made an arrival feel sluggish rather than projected.
+const appearSpring = new Spring(0, 170, 17);
+
+// SPIN-UP. Every model animation is written as `rotation += dt * rate`, so a
+// turbine was at full 6.2 rad/s on its first frame and stopped dead on close.
+// Machines do not do that, and starting at line speed is most of what read as
+// robotic. Scaling the dt handed to animate() ramps every rate-based motion in
+// all fifteen models at once, with no model changes: they run up to speed as
+// they materialise and coast down as they leave.
+const spinUp = new Spring(0, 22, 8.5);
+let modelClock = 0;
+// verification handle, same convention as window.JBus
+window.__holo = { spinUp, appearSpring, get closing() { return closing; } };
 let current = null;        // { id, name, group, animate }
 let spin = true;
 let frozen = false;
@@ -176,8 +216,15 @@ function snapModelRot() {
 // stamped its own default over the requested object. Ask beats arrival.
 let requested = null;
 
+// How long a manual panel open waits before falling back to a default model.
+// Long enough that a load already in flight always beats it, short enough that
+// an empty pedestal never looks broken.
+const DEFAULT_GRACE_MS = 900;
+let defaultTimer = 0;
+
 async function load(id, opts = {}) {
   requested = id;
+  clearTimeout(defaultTimer);
   await modelsReady;
   if (requested !== id) return;   // superseded while we waited
 
@@ -194,6 +241,9 @@ async function load(id, opts = {}) {
   setSolidLighting(built.group.userData?.renderMode === "solid");
   labels.setObjectName(def.name);
   root.visible = true;
+  closing = false;           // a new projection cancels a de-rez in progress
+  spinUp.snap(0);
+  spinUp.target = 1;
   appearSpring.snap(0);
   appearSpring.target = 1;
   scaleSpring.snap(HOLO_DISPLAY ? 1.25 : 1);
@@ -230,14 +280,29 @@ function clearModel() {
   }
 }
 
+// Closing used to be a single frame: clearModel() then root.visible = false, so
+// the projection did not leave, it just stopped existing. An entrance with no
+// matching exit is most of why this felt unfinished.
+let closing = false;
+
 function closeViewer() {
-  clearModel();
   requested = null;          // nothing is wanted now — the panel default is free again
-  root.visible = false;
+  clearTimeout(defaultTimer);
   lookTarget.set(0, 1.15, 0);
   JBus.emitLocal("hologram.closed", {});
   JBus.send("hologram.state", { object: null }); // server tracks the live projection
   syncPanel();
+  if (!current || !root.visible) { finishClose(); return; }
+  closing = true;
+  spinUp.target = 0;         // coast down rather than stopping mid-stroke
+  appearSpring.target = 0;   // the frame loop tears it down once it has collapsed
+}
+
+function finishClose() {
+  closing = false;
+  clearModel();
+  root.visible = false;
+  appearSpring.snap(0);
 }
 
 /* ---------- expand: viewport fit + selective part expand (Phase 27) ---------- */
@@ -871,18 +936,29 @@ onFrame((dt, t) => {
   if (!root.visible) return;
   appearSpring.update(dt);
   scaleSpring.update(dt);
+  if (closing && appearSpring.value < 0.02) { finishClose(); return; }
   const s = appearSpring.value * scaleSpring.value;
   mount.scale.setScalar(Math.max(0.001, s));
+  // A de-rez reads as the projection LOSING COHERENCE, not shrinking: the
+  // material's boost is driven up as it collapses so it flares and washes out
+  // on the way rather than quietly getting smaller.
+  if (closing && current?.group) setBoost(current.group, 1 - appearSpring.value);
   if (!frozen) {
-    if (spin && !dragging) mount.rotation.y += dt * 0.25;
+    spinUp.update(dt);
+    // The model's own clock, which only advances as fast as the machine is
+    // running. Passing the raw `t` here would leave every sin()-driven glow at
+    // full tempo while the mechanism was still spinning up.
+    const mdt = dt * spinUp.value;
+    modelClock += mdt;
+
+    // The ambient turntable is HALF what it was and eases in with everything
+    // else. At a constant 0.25 rad/s it fought the model's own motion — a
+    // turbine spinning inside a model that was itself orbiting is the "too
+    // much happening at once" problem, not the turbine.
+    if (spin && !dragging) mount.rotation.y += dt * 0.12 * spinUp.value;
     exploder.update(dt);
-    current?.animate?.(dt, t);
-    const mp = moteGeo.attributes.position;
-    for (let i = 0; i < MOTES; i++) {
-      mp.array[i * 3 + 1] += dt * (0.25 + (i % 5) * 0.06);
-      if (mp.array[i * 3 + 1] > 2.7) mp.array[i * 3 + 1] = 0;
-    }
-    mp.needsUpdate = true;
+    current?.animate?.(mdt, modelClock);
+    moteMat.uniforms.uTime.value = t;   // the rise happens in the shader
   }
   rig.update(dt); // AFTER the exploder: drags compose, focus glide tracks
   // Focused-part scale-up (composes over everything positional).
@@ -948,8 +1024,22 @@ window.Panels?.register({
         "width=1280,height=800,menubar=no,toolbar=no"));
     body.querySelector("#holo-close").onclick = () => window.Panels.close("hologram");
   },
-  onOpen() {
-    if (!requested) modelsReady.then(() => { if (!requested && MODELS.size) load(MODELS.has("pc") ? "pc" : [...MODELS.keys()][0]); });
+  onOpen(ctx) {
+    // NEVER guess an object on a request-driven open. The server publishes
+    // ui.open for the panel and THEN hologram.load with the real object — and
+    // when the object has to come from the agent that gap is seconds. This
+    // branch fired in between, so asking for anything projected a PC first,
+    // sat there, then swapped to what you actually wanted.
+    //
+    // A dock click arrives with no context and genuinely wants something on the
+    // pedestal; even then the default waits, so a request that lands during the
+    // grace period wins instead of racing.
+    if (ctx || requested) return;
+    clearTimeout(defaultTimer);
+    defaultTimer = setTimeout(() => {
+      if (requested || !MODELS.size) return;
+      load(MODELS.has("pc") ? "pc" : [...MODELS.keys()][0]);
+    }, DEFAULT_GRACE_MS);
   },
   onClose: closeViewer,
 });

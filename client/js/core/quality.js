@@ -11,10 +11,17 @@ const TIERS = {
 };
 const ORDER = ["HIGH", "MED", "LOW"];
 
-let tier = Store.get("quality.tier", "HIGH");
+// Only a MANUAL choice is remembered. An automatic demotion used to persist,
+// so one bad moment — a heavy model, a background app, a laptop on battery —
+// left the stage permanently on LOW with no bloom and a fifth of the particles,
+// across every later session, with nothing in the UI to explain why.
+let tier = Store.get("quality.manual", false)
+  ? Store.get("quality.tier", "HIGH")
+  : "HIGH";
 let manual = Store.get("quality.manual", false);
 let ema = 16;
 let overBudgetSince = 0;
+let underBudgetSince = 0;
 const listeners = [];
 
 export const Quality = {
@@ -34,7 +41,9 @@ export const Quality = {
     ema = ema * 0.98 + dtMs * 0.02;
     if (manual) return;
     const now = performance.now();
+
     if (ema > 19) {
+      underBudgetSince = 0;
       if (!overBudgetSince) overBudgetSince = now;
       else if (now - overBudgetSince > 3000) {
         const next = ORDER[ORDER.indexOf(tier) + 1];
@@ -44,8 +53,27 @@ export const Quality = {
         }
         overBudgetSince = 0;
       }
+      return;
+    }
+
+    overBudgetSince = 0;
+    // AND BACK UP AGAIN. Demote-only is a ratchet: the stage could only ever
+    // get worse for the rest of the session. Recovery needs a wider margin
+    // (12ms, not 19) and a longer hold than the demotion, or it oscillates
+    // across the threshold it just dropped below.
+    if (tier === "HIGH") { underBudgetSince = 0; return; }
+    if (ema < 12) {
+      if (!underBudgetSince) underBudgetSince = now;
+      else if (now - underBudgetSince > 8000) {
+        const prev = ORDER[ORDER.indexOf(tier) - 1];
+        if (prev) {
+          console.info(`[quality] restoring ${tier} -> ${prev} (ema ${ema.toFixed(1)}ms)`);
+          Quality.set(prev, false);
+        }
+        underBudgetSince = 0;
+      }
     } else {
-      overBudgetSince = 0;
+      underBudgetSince = 0;
     }
   },
   get fps() { return Math.round(1000 / ema); },
