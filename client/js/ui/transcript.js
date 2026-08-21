@@ -76,8 +76,12 @@ let streamedThisTurn = false;
 JBus.on("chat.say", (d) => {
   if (!d?.text) return;
   clearThinking();
-  streamedThisTurn = true;
-  sub("jarvis", "JARVIS", d.text, d.tier);
+  // A holding line is PACING, not content. Counting it as streamed output
+  // would make the closing chat.reply suppress itself, so a turn that stalled
+  // and then answered in one piece would show "One moment, sir." and nothing
+  // else. It is also not written to the conversation log.
+  if (!d.filler) streamedThisTurn = true;
+  sub(d.filler ? "jarvis filler" : "jarvis", "JARVIS", d.text, d.tier);
 });
 
 JBus.on("chat.reply", (d) => {

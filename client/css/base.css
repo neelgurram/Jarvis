@@ -986,3 +986,7 @@ body.sim-display .design-strip {
 }
 ::-webkit-scrollbar-thumb:hover { background: rgba(77,232,255,0.40); background-clip: padding-box; }
 ::-webkit-scrollbar-corner { background: transparent; }
+
+/* A holding line is pacing, not an answer — present but recessive, so it
+   never competes with the reply that follows it. */
+.sub.filler { opacity: 0.5; font-style: italic; }

@@ -19,10 +19,16 @@ import re
 from . import holo_editor, persona
 from .event_bus import bus
 from .speech import ReasoningFilter, SentenceChunker
+from .stall import install as _install_stall_filler
 from .intent import _QUESTION_RE, classify, hologram_command
 from .safety import safety
 
 log = logging.getLogger("jarvis.conversation")
+
+# Dead air is what makes an assistant feel broken rather than busy. If an
+# answer has not started within half a second, a short holding line goes out
+# first; anything he actually says cancels it, so fast turns stay silent.
+_install_stall_filler(bus)
 
 # Wired in wiring.startup() to avoid circular imports.
 memory = None
