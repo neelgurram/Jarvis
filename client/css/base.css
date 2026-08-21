@@ -43,7 +43,17 @@ body {
 }
 @keyframes derez {
   0%   { opacity: 1; clip-path: inset(0); }
-  100% { opacity: 0; clip-path: inset(50% 0 50% 0); filter: brightness(2); }
+  100% { opacity: 0; clip-path: inset(50% 0 50% 0); }
+}
+/* GLASS-SAFE ENTRANCE — for anything carrying backdrop-filter.
+   `materialize` animates `filter`, and an element that has BOTH filter and
+   backdrop-filter makes Chromium rebuild its backdrop root every frame; the
+   symptom is the element painting as an opaque BLACK RECTANGLE for a frame or
+   two. Same shape of motion, built from opacity and clip-path only. */
+@keyframes materialize-glass {
+  0%   { opacity: 0; clip-path: inset(50% 0 50% 0); }
+  55%  { opacity: 1; clip-path: inset(0); }
+  100% { opacity: 1; clip-path: inset(0); }
 }
 @keyframes tracein { from { background-size: 0% 1.5px, 1.5px 0%, 0% 1.5px, 1.5px 0%; } }
 @keyframes pulse-glow { 50% { filter: drop-shadow(0 0 10px var(--a-glow)); } }
@@ -56,10 +66,16 @@ body {
   40%  { opacity: 1; clip-path: inset(0 0 0 0); }
   100% { opacity: 1; clip-path: inset(0); }
 }
+/* The panel carries backdrop-filter, so this must not animate `filter` — that
+   pairing repaints the backdrop root and flashes an opaque black rectangle on
+   the way out. The flare is a box-shadow bloom instead, which is composited
+   without touching the backdrop. */
 @keyframes plate-out {
-  0%   { opacity: 1; clip-path: inset(0); filter: none; }
-  55%  { opacity: 1; clip-path: inset(0); filter: brightness(1.9) saturate(1.4); }
-  100% { opacity: 0; clip-path: inset(49% 0 49% 0); filter: brightness(2.4); }
+  0%   { opacity: 1; clip-path: inset(0); box-shadow: var(--shadow-2); }
+  55%  { opacity: 1; clip-path: inset(0);
+         box-shadow: var(--shadow-2), 0 0 34px -4px var(--a-glow); }
+  100% { opacity: 0; clip-path: inset(49% 0 49% 0);
+         box-shadow: var(--shadow-2), 0 0 46px -2px var(--a-glow); }
 }
 /* the bright line that rides down a plate as it materializes / on focus */
 @keyframes wipe-down { from { transform: translateY(-6%); opacity: 0; } 12% { opacity: 1; } to { transform: translateY(106%); opacity: 0; } }
@@ -574,11 +590,10 @@ body.declutter #dock:hover {
 .sub {
   padding: var(--s-2) var(--s-3); border-radius: var(--r-md);
   font-size: var(--t-body); line-height: 1.45;
-  background: linear-gradient(90deg, rgba(6,22,40,0.86), rgba(4,16,31,0.66));
+  background: linear-gradient(90deg, rgba(6,22,40,0.94), rgba(4,16,31,0.82));
   border-left: 2px solid var(--a-border);
-  backdrop-filter: blur(8px) saturate(1.15); -webkit-backdrop-filter: blur(8px) saturate(1.15);
   box-shadow: var(--shadow-1), inset 0 1px 0 rgba(124,235,255,0.07);
-  animation: materialize var(--t-mid) var(--ease-holo);
+  animation: materialize-glass var(--t-mid) var(--ease-holo);
 }
 .sub.user { border-left-color: var(--amber); color: var(--text-dim); box-shadow: var(--shadow-1), -6px 0 18px -12px var(--amber); }
 .sub.jarvis { border-left-color: var(--cyan-400); box-shadow: var(--shadow-1), -6px 0 20px -12px var(--cyan-400); }
@@ -614,7 +629,7 @@ body.declutter #dock:hover {
   position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
   background: radial-gradient(ellipse at 50% 45%, rgba(3,12,24,0.6), rgba(1,4,10,0.86));
   backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
-  animation: materialize 0.2s var(--ease-holo);
+  animation: materialize-glass 0.2s var(--ease-holo);
 }
 .confirm-box {
   position: relative;
@@ -660,7 +675,7 @@ body.declutter #dock:hover {
   border-radius: var(--r-md); font-size: var(--t-ui); line-height: 1.45;
   backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--shadow-2), var(--rim-top);
-  animation: materialize var(--t-mid) var(--ease-holo);
+  animation: materialize-glass var(--t-mid) var(--ease-holo);
 }
 .toast { --accent: var(--cyan-400); }
 .toast::after { /* the accent bleeds a soft glow inward from its edge */
@@ -839,7 +854,7 @@ body.declutter #dock:hover {
   background: linear-gradient(180deg, rgba(4,16,31,0.86), rgba(4,16,31,0.10));
   border-bottom: 1px solid var(--a-hairline);
   backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15);
-  animation: materialize var(--t-mid) var(--ease-holo);
+  animation: materialize-glass var(--t-mid) var(--ease-holo);
 }
 #sim-head .sh-side { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }
 #sim-head .sh-right { justify-content: flex-end; }

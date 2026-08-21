@@ -849,7 +849,10 @@ if (!styleEl) {
          transition would fight it (the card never reaches its target). The
          easing already lives in the 3D springs driving the anchor. */
     }
-    @keyframes dc-in { from { opacity: 0; filter: brightness(1.8); } to { opacity: 1; filter: none; } }
+    /* No filter property here: this card carries backdrop-filter, and animating both
+       on one element makes Chromium rebuild the backdrop root and paint an
+       opaque black rectangle for a frame. Fade and lift instead. */
+    @keyframes dc-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
     .design-callout.flip { border-left: 1px solid rgba(77,232,255,.30); border-right: 2px solid var(--cyan-400, #4de8ff); text-align: right; }
     .design-callout.primary { border-color: rgba(124,235,255,.5); box-shadow: 0 8px 30px rgba(0,0,0,.6), 0 0 22px rgba(77,232,255,.14); }
     .design-callout .dc-role {

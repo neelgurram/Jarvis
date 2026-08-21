@@ -48,7 +48,9 @@ if (!style) {
        transition would fight it. Easing lives in the 3D motion, not here. */
     z-index: 42;
   }
-  @keyframes holo-card-in { from { opacity: 0; filter: brightness(1.8); } to { opacity: 1; filter: none; } }
+  /* Same rule as the design callout: this card has backdrop-filter, so its
+     entrance must not animate the filter property, or it flashes black. */
+  @keyframes holo-card-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
   .holo-callout.flip {
     border-left: 1px solid rgba(77,232,255,.30); border-right: 2px solid var(--cyan-400);
   }
