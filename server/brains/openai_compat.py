@@ -189,7 +189,11 @@ def _parse(data: Any, model: str, provider: str) -> tuple[str, list[dict], dict]
     choice = choices[0] if isinstance(choices[0], dict) else {}
     message = choice.get("message") or {}
 
-    text = str(message.get("content") or "").strip()
+    # These providers serve reasoning models that emit their chain of thought
+    # inline in <think> tags and expect the client to hide it. Stripped here so
+    # EVERY caller is clean, not just the spoken path.
+    from ..speech import strip_reasoning
+    text = strip_reasoning(str(message.get("content") or ""))
 
     tool_calls: list[dict] = []
     parts: list[dict] = []
@@ -265,3 +269,69 @@ def _as_int(value) -> int:
         return max(0, int(value))
     except (TypeError, ValueError):
         return 0
+
+
+async def generate_stream(
+    messages: list[dict],
+    model: str,
+    provider: str = "groq",
+    temperature: float = 0.4,
+    max_output_tokens: int = 8192,
+    timeout: float = 90.0,
+):
+    """Yield text deltas as they arrive. No tools — this is the SPOKEN path.
+
+    Streaming exists so the first sentence can be spoken while the rest is
+    still being written; a tool-calling turn has nothing to say until it
+    finishes, so it stays on the buffered `generate` above.
+
+    Raises RuntimeError before yielding anything if the provider is unusable,
+    so the router can fall through exactly as it does for the buffered call.
+    Once the first delta is out the caller is committed — a mid-stream failure
+    ends the stream rather than silently switching provider halfway through a
+    sentence.
+    """
+    key = api_key(provider)
+    if not key:
+        raise RuntimeError(f"{provider} API key is not configured.")
+
+    chat = _to_messages(messages)
+    if not any(m["role"] != "system" for m in chat):
+        raise RuntimeError(f"{provider} needs at least one non-system message.")
+
+    payload = {
+        "model": model,
+        "messages": chat,
+        "temperature": float(temperature),
+        "max_tokens": int(max_output_tokens),
+        "stream": True,
+    }
+
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream(
+                "POST", f"{_base(provider)}/chat/completions",
+                json=payload, headers=_headers(provider),
+            ) as resp:
+                if resp.status_code >= 400:
+                    body = (await resp.aread())[:300].decode("utf-8", "replace")
+                    raise RuntimeError(
+                        f"{provider} HTTP {resp.status_code}: {body}")
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    blob = line[5:].strip()
+                    if not blob or blob == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(blob)
+                    except Exception:
+                        continue          # a partial frame; the next one follows
+                    for choice in chunk.get("choices") or []:
+                        piece = (choice.get("delta") or {}).get("content")
+                        if piece:
+                            yield piece
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"{provider} stream failed: {exc}") from exc

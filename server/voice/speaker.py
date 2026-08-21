@@ -89,7 +89,12 @@ class PiperSpeaker:
         from ..persona import speech_normalize  # avoid import cycle at module load
 
         text = speech_normalize(text)
-        if text:
+        # An EMPTY final utterance is allowed and meaningful: it closes a turn
+        # that was streamed sentence by sentence. Every streamed fragment is
+        # queued final=False so it does not re-arm the follow-up window
+        # mid-reply, which leaves nothing to signal the end — this is that
+        # signal. It renders no audio and simply publishes speaking_end.
+        if text or final:
             self._queue.put((text, final))
 
     def stop(self) -> None:

@@ -280,3 +280,70 @@ def _as_int(value) -> int:
         return max(0, int(value))
     except (TypeError, ValueError):
         return 0
+
+
+async def generate_stream(
+    messages: list[dict],
+    model: str | None = None,
+    temperature: float = 0.4,
+    max_output_tokens: int = 8192,
+    thinking: str | None = None,
+    timeout: float = 90.0,
+):
+    """Yield text deltas from Gemini as they arrive. No tools — spoken path.
+
+    Uses :streamGenerateContent with alt=sse, which frames each partial as a
+    normal SSE `data:` line. Raises before the first yield if Gemini is
+    unusable so the router can fall through.
+    """
+    key = settings.gemini_api_key
+    if not key:
+        raise RuntimeError("Gemini API key is not configured.")
+
+    mdl = str(model or settings.gemini_text_model or "gemini-3.5-flash")
+    system, contents = _split_messages(messages)
+    if not contents:
+        raise RuntimeError("Gemini needs at least one non-system message.")
+
+    payload: dict = {
+        "contents": contents,
+        "generationConfig": {
+            "temperature": float(temperature),
+            "maxOutputTokens": int(max_output_tokens),
+        },
+    }
+    if system:
+        payload["systemInstruction"] = {"parts": [{"text": system}]}
+    if thinking:
+        payload["generationConfig"]["thinkingConfig"] = {"thinkingLevel": thinking}
+
+    url = f"{_BASE}/{mdl}:streamGenerateContent"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            async with client.stream(
+                "POST", url, json=payload,
+                params={"key": key, "alt": "sse"},
+                headers={"Content-Type": "application/json"},
+            ) as resp:
+                if resp.status_code >= 400:
+                    body = (await resp.aread())[:300].decode("utf-8", "replace")
+                    raise RuntimeError(f"Gemini HTTP {resp.status_code}: {body}")
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    blob = line[5:].strip()
+                    if not blob:
+                        continue
+                    try:
+                        chunk = json.loads(blob)
+                    except Exception:
+                        continue
+                    for cand in chunk.get("candidates") or []:
+                        for part in ((cand.get("content") or {}).get("parts") or []):
+                            piece = part.get("text")
+                            if piece:
+                                yield piece
+    except RuntimeError:
+        raise
+    except Exception as exc:
+        raise RuntimeError(f"Gemini stream failed: {exc}") from exc

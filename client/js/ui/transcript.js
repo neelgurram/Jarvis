@@ -69,9 +69,23 @@ JBus.on("chat.ack", (d) => {
   thinkingEl.insertAdjacentHTML("beforeend", '<span class="dots"></span>');
 });
 
+// A streamed sentence: land it in the transcript the moment it is spoken, so
+// the text keeps pace with the voice instead of appearing all at once at the
+// end. The first one also clears the thinking dots.
+let streamedThisTurn = false;
+JBus.on("chat.say", (d) => {
+  if (!d?.text) return;
+  clearThinking();
+  streamedThisTurn = true;
+  sub("jarvis", "JARVIS", d.text, d.tier);
+});
+
 JBus.on("chat.reply", (d) => {
   clearThinking();
-  sub("jarvis", "JARVIS", d.text || "", d.tier);
+  // Already rendered sentence by sentence — adding the full text here would
+  // print the whole answer a second time under the streamed one.
+  if (!d.spoken || !streamedThisTurn) sub("jarvis", "JARVIS", d.text || "", d.tier);
+  streamedThisTurn = false;
   logMsg("jarvis", "JARVIS", d.text || "", d.tier);
   if (d.tier) {
     tierChip.textContent = d.tier.toUpperCase();

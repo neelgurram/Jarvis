@@ -229,6 +229,23 @@ function maybeSpeak(d) {
 }
 JBus.on("chat.reply", maybeSpeak);
 JBus.on("chat.ack", maybeSpeak);
+
+// STREAMED SENTENCES. Each one is spoken as it arrives, and critically WITHOUT
+// stop() — maybeSpeak clears the queue first so a new reply never talks over an
+// old one, but doing that between fragments of the SAME reply would cancel
+// sentence one the moment sentence two showed up, and he would only ever say
+// the last line. speechSynthesis queues natively, so appending is enough.
+JBus.on("chat.say", (d) => {
+  const text = d?.text || "";
+  if (!text) return;
+  if (REMOTE) { speakRemote(text); return; }
+  const go = () => {
+    if (voiceMode.tts === "local") return;  // Piper owns the voice
+    speak(text);
+  };
+  if (modeKnown) go();
+  else setTimeout(go, 700);
+});
 // Interruption rule: any new user input silences him immediately.
 JBus.on("user.sent", stopAll);
 

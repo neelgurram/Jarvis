@@ -144,6 +144,7 @@ class VoicePipeline:
         # Bus wiring (async side).
         self._bus.subscribe("chat.ack", self._on_ack)
         self._bus.subscribe("chat.reply", self._on_reply)
+        self._bus.subscribe("chat.say", self._on_say)
         self._bus.subscribe("voice.interrupt", self._on_interrupt)
         self._bus.subscribe("voice.command", self._on_command)
         self._bus.subscribe("voice.speaking_end", self._on_speaking_end)
@@ -290,9 +291,23 @@ class VoicePipeline:
         if self._host_speaks() and (data or {}).get("speak"):
             await self._speak(data.get("text", ""), final=False)
 
+    async def _on_say(self, topic, data) -> None:
+        """One sentence of a streamed reply. Queued final=False so the
+        follow-up window is not re-armed while he is still mid-answer."""
+        if self._host_speaks():
+            await self._speak((data or {}).get("text", ""), final=False)
+
     async def _on_reply(self, topic, data) -> None:
-        if self._host_speaks() and (data or {}).get("speak"):
-            await self._speak(data.get("text", ""), final=True)
+        d = data or {}
+        if not self._host_speaks():
+            return
+        if d.get("speak"):
+            await self._speak(d.get("text", ""), final=True)
+        elif d.get("spoken"):
+            # Already said, sentence by sentence, via chat.say. Close the turn
+            # with an empty final utterance so speaking_end fires with
+            # final=True and the follow-up window opens exactly once.
+            await self._speak("", final=True)
 
     async def _on_interrupt(self, topic, data) -> None:
         if self._speaker:

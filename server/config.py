@@ -67,8 +67,12 @@ class Settings:
     # can't call tools. All free, so like Gemini they are never budget-gated.
     # Blank key = tier skipped entirely.
     groq_api_key: str = os.getenv("GROQ_API_KEY", "")
+    # Checked against Groq's /models endpoint: llama-3.3-70b-versatile and
+    # qwen/qwen3-32b were BOTH decommissioned, so two of the three entries here
+    # 404'd and the whole Groq tier was effectively dead — every request paid a
+    # wasted round trip and silently fell through to Gemini.
     groq_models: str = os.getenv(
-        "GROQ_MODELS", "llama-3.3-70b-versatile,openai/gpt-oss-120b,qwen/qwen3-32b"
+        "GROQ_MODELS", "openai/gpt-oss-120b,qwen/qwen3.6-27b,groq/compound-mini"
     )
     cerebras_api_key: str = os.getenv("CEREBRAS_API_KEY", "")
     cerebras_models: str = os.getenv("CEREBRAS_MODELS", "llama-3.3-70b,gpt-oss-120b")

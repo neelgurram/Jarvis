@@ -18,6 +18,7 @@ import re
 
 from . import holo_editor, persona
 from .event_bus import bus
+from .speech import ReasoningFilter, SentenceChunker
 from .intent import _QUESTION_RE, classify, hologram_command
 from .safety import safety
 
@@ -832,23 +833,64 @@ async def _plain_answer(text: str, session: str, intent) -> None:
         messages.extend(memory.recent_messages(session, _HISTORY_TURNS))
     messages.append({"role": "user", "content": text})
 
+    # STREAMED. Each sentence is published the moment it is complete, so the
+    # speaker can start on sentence one while the model is still writing the
+    # rest. Buffering the whole reply first was 2.6s of dead air on a question.
+    chunker = SentenceChunker()
+    # Reasoning is stripped BEFORE chunking. The other order looks equivalent
+    # and is not: "<think>Here's a thinking process." is a perfectly well-formed
+    # sentence, so the chunker would happily hand it to the speaker.
+    thinking = ReasoningFilter()
+    said: list[str] = []
+    tier = "offline"
+    path = getattr(intent, "path", "fast")
+
+    async def _emit(sentences):
+        for sentence in sentences:
+            said.append(sentence)
+            await bus.publish("chat.say", {"text": sentence, "tier": tier})
+
     try:
-        text_out, tier = await router.generate(messages, path=getattr(intent, "path", "fast"))
+        # Streaming is an OPTIONAL capability. A router that cannot stream still
+        # answers, just buffered — requiring it would make the spoken path
+        # depend on a provider feature rather than degrade without one.
+        stream = getattr(router, "generate_stream", None)
+        if stream is None:
+            text_buf, tier = await router.generate(messages, path=path)
+            await _emit(chunker.feed(thinking.feed(text_buf)))
+        else:
+            async for delta, used in stream(messages, path=path):
+                tier = used
+                await _emit(chunker.feed(thinking.feed(delta)))
     except Exception:
         log.exception("router failed")
+    finally:
+        # ALWAYS release what was held. The reasoning filter keeps a few
+        # characters back in case a tag straddles two deltas, and the chunker
+        # holds an unterminated tail — a stream that dies mid-reply would
+        # otherwise drop the last sentence, or every sentence if it died early.
+        await _emit(chunker.feed(thinking.flush()))
+        await _emit(chunker.flush())
+
+    text_out = " ".join(said).strip()
+    if not text_out:
         text_out, tier = (
             "I hit a fault in my reasoning pipeline, sir. The local systems remain online.",
             "offline",
         )
+        await bus.publish("chat.say", {"text": text_out, "tier": tier})
 
     if memory:
         memory.add_message("user", text, session)
         memory.add_message("assistant", text_out, session)
         memory.observe(text, session)
 
+    # The full reply still goes out for memory, the transcript and everything
+    # else that subscribes — but speak:False, because chat.say already said it.
+    # Leaving speak:True here made him deliver the whole answer twice.
     await bus.publish(
         "chat.reply",
-        {"text": text_out, "speak": True, "tier": tier,
+        {"text": text_out, "speak": False, "spoken": True, "tier": tier,
          "modules": getattr(intent, "modules", [])},
     )
 

@@ -205,6 +205,87 @@ class Router:
             log.exception("router: unexpected failure, using offline brain")
             return self._offline(messages)
 
+    async def generate_stream(self, messages: list[dict], path: str = "fast"):
+        """Yield (delta, tier) as the answer is written. Never raises.
+
+        This is the SPOKEN path. Waiting for a whole reply before saying a word
+        cost 2.6s of silence on a plain question and 5s on anything the agent
+        touched; streaming turns that into time-to-first-SENTENCE.
+
+        Falls through the same waterfall as generate(), and if nothing can
+        stream it degrades to the buffered call and yields the reply in one
+        piece — so a provider without SSE is slower, never broken.
+
+        A provider is only allowed to fall through BEFORE its first delta. Once
+        audio can have started, switching provider would splice two different
+        answers together mid-sentence, so a mid-stream failure ends the stream
+        and the caller keeps what it has.
+        """
+        fast = path == "fast"
+        max_tokens = _FAST_MAX_TOKENS if fast else _DEEP_MAX_TOKENS
+        now = time.time()
+
+        # SPOKEN PATH ORDER: fastest-to-first-token first, which is NOT the
+        # order the buffered path uses. Measured against both providers:
+        #   groq/gpt-oss-120b   0.72s to first token, 126 deltas
+        #   gemini-3.5-flash    2.65s to first token, 1 delta
+        # Gemini barely streams a short reply at all — it buffers and flushes —
+        # so leading with it threw away almost the whole benefit. Gemini stays
+        # primary everywhere else (tools, deep path); here the only thing that
+        # matters is how soon he can start talking.
+        for provider in settings.free_providers:
+            models = self._provider_models.get(
+                provider, settings.provider_models(provider)
+            )
+            for model in models:
+                if self._gemini_benched.get(f"{provider}:{model}", 0.0) > now:
+                    continue
+                started = False
+                try:
+                    async for piece in openai_compat.generate_stream(
+                        messages, model=model, provider=provider,
+                        temperature=0.4, max_output_tokens=max_tokens,
+                        timeout=45.0 if fast else 120.0,
+                    ):
+                        started = True
+                        yield piece, provider
+                    if started:
+                        self.free_calls += 1
+                        return
+                except Exception as exc:
+                    if started:
+                        log.warning("router: %s stream cut short (%s)", provider, exc)
+                        return
+                    log.warning("router: %s stream unavailable (%s)", provider, exc)
+
+        if settings.gemini_enabled:
+            for model in settings.gemini_models:
+                if self._gemini_benched.get(model, 0.0) > now:
+                    continue
+                started = False
+                try:
+                    async for piece in gemini_client.generate_stream(
+                        messages, model=model, temperature=0.4,
+                        max_output_tokens=max_tokens,
+                        thinking="low" if fast else None,
+                        timeout=45.0 if fast else 120.0,
+                    ):
+                        started = True
+                        yield piece, "gemini"
+                    if started:
+                        return
+                except Exception as exc:
+                    if started:
+                        log.warning("router: gemini stream cut short (%s)", exc)
+                        return
+                    log.warning("router: gemini stream unavailable (%s)", exc)
+
+        # Nothing could stream — local models and the offline brain have no SSE
+        # path. Answer buffered rather than not at all.
+        text, tier = await self.generate(messages, path=path)
+        if text:
+            yield text, tier
+
     async def generate_tools(
         self, messages: list[dict], tools: list[dict], path: str = "deep"
     ) -> tuple[str, list[dict], dict, str]:
