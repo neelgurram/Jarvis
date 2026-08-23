@@ -1,10 +1,21 @@
 """Catch the CSS combinations that render as a black rectangle.
 
-An element that has `backdrop-filter` AND an animation touching `filter` makes
-Chromium rebuild its backdrop root every frame, and the symptom is the element
-painting as an opaque BLACK BOX for a frame or two. It cost a real bug: every
-transcript bubble flashed black, and streaming made it worse by creating one
-bubble per sentence instead of one per reply.
+An element that carries `backdrop-filter` AND anything touching `filter` makes
+Chromium rebuild its backdrop root, and the symptom is the element painting as
+an opaque BLACK BOX for a frame or two.
+
+Two forms, and the second is the one that actually mattered:
+
+  ANIMATED  an entrance animation that keyframes `filter`.
+  STATIC    a plain `filter` declaration on the same element, often written
+            against a different state of the same selector — `.panel` had the
+            backdrop-filter and `.panel:not(.focused)` had the filter, two
+            hundred lines apart. That panel's transform is also rewritten every
+            frame by mouse parallax, so every unfocused panel re-rasterised its
+            backdrop continuously and flashed black on ANY mouse movement.
+
+The first version of this check only looked for the animated form and reported
+clean while the real cause sat in plain sight.
 
 It is invisible in review (the two declarations are usually in different blocks,
 sometimes in different files) and invisible in a headless screenshot, because it
@@ -38,10 +49,41 @@ def sources() -> dict[str, str]:
     out = {}
     for p in paths:
         try:
-            out[p] = open(p, encoding="utf-8").read()
+            out[p] = _strip_comments(open(p, encoding="utf-8").read())
         except Exception:
             pass
     return out
+
+
+_COMMENT = re.compile(r"/\*.*?\*/", re.S)
+
+
+def _strip_comments(text: str) -> str:
+    """Comments must go before selectors are parsed.
+
+    The rule regex treats everything between the previous `}` and the next `{`
+    as the selector, so a preceding comment lands inside it — and a comment
+    containing a comma made the extracted "selector" a word out of the prose.
+    That is precisely how this check reported clean on the bug it was written
+    for: the explanatory comment above the offending rule hid it.
+    """
+    return _COMMENT.sub(" ", text)
+
+
+def _base_selector(sel: str) -> str:
+    """'.panel:not(.focused):hover' -> '.panel'.
+
+    Conflicts are usually written against different STATES of one element, so
+    comparing whole selectors misses them entirely.
+    """
+    first = sel.split(",")[0].strip()
+    parts = first.split()
+    if not parts:
+        return ""
+    return re.split(r"[:\[]", parts[-1])[0]
+
+
+_RULE = re.compile(r"([^{}]+)\{([^{}]*)\}")
 
 
 def audit() -> list[str]:
@@ -67,6 +109,28 @@ def audit() -> list[str]:
                     f"{rel}: animation '{m.group(1)}' animates `filter` on an "
                     f"element with backdrop-filter -> {selector}"
                 )
+
+    # STATIC form: backdrop-filter and filter on the same element, declared in
+    # separate rules against different states.
+    has_backdrop: dict[str, str] = {}
+    has_filter: dict[str, str] = {}
+    for path, text in srcs.items():
+        rel = os.path.relpath(path, ROOT)
+        for m in _RULE.finditer(text):
+            sel, body = m.group(1).strip(), m.group(2)
+            base = _base_selector(sel)
+            if not base or base.startswith("@") or base.startswith("//"):
+                continue
+            if "backdrop-filter" in body:
+                has_backdrop.setdefault(base, f"{rel} ({sel.splitlines()[-1][:40]})")
+            if _FILTER_DECL.search(body):
+                has_filter.setdefault(base, f"{rel} ({sel.splitlines()[-1][:40]})")
+
+    for base in sorted(set(has_backdrop) & set(has_filter)):
+        problems.append(
+            f"{base}: has backdrop-filter in {has_backdrop[base]} and a static "
+            f"`filter` in {has_filter[base]} — same element, black-box conflict"
+        )
     return problems
 
 

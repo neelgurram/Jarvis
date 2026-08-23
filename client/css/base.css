@@ -311,10 +311,16 @@ body.declutter #dock:hover {
     translateZ(var(--z))
     rotateY(var(--tilt));
   transition: transform var(--t-slow) var(--ease-holo),
-              filter var(--t-mid) var(--ease-out), opacity var(--t-mid) var(--ease-out),
+              opacity var(--t-mid) var(--ease-out),
               box-shadow var(--t-slow) var(--ease-out);
 }
-.panel:not(.focused) { filter: brightness(0.82) saturate(0.88); }
+/* Recessive by OPACITY, not by `filter`. A filter on an element that also has
+   backdrop-filter forces Chromium to re-snapshot the backdrop root, and this
+   panel's transform is rewritten every frame by the mouse parallax below — so
+   every unfocused panel was re-rasterising its backdrop continuously, which is
+   what flashed black on any mouse movement. Opacity dims it without touching
+   the backdrop at all. */
+.panel:not(.focused) { opacity: 0.86; }
 /* the moment you point at a plate it turns square-on — content stays crisp and
    hit-testing stays true, which is what the whiteboard and lab canvases need */
 .panel:hover { --tilt: 0deg; --z: calc(var(--depth-back) * 0.25); }

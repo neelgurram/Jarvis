@@ -23,11 +23,29 @@ addEventListener("mousemove", (e) => {
 });
 
 const root = document.documentElement;
+let lastX = null;
+let lastY = null;
+
 onFrame((dt) => {
   sx.update(dt);
   sy.update(dt);
   camera.position.x = cameraBase.x + sx.value * 0.42;
   camera.position.y = cameraBase.y - sy.value * 0.3;
-  root.style.setProperty("--parallax-x", `${(-sx.value * 8).toFixed(2)}px`);
-  root.style.setProperty("--parallax-y", `${(-sy.value * 6).toFixed(2)}px`);
+
+  // WRITE ONLY ON A REAL CHANGE. These are custom properties on :root, so every
+  // write invalidates style for the whole document and re-rasterises the five
+  // element groups that use them inside a transform — sixty times a second,
+  // forever, including while nothing is moving. Rounding to whole pixels means
+  // a settled spring stops writing entirely instead of dribbling out
+  // sub-pixel updates that change nothing visible but cost a full re-raster.
+  const px = Math.round(-sx.value * 8);
+  const py = Math.round(-sy.value * 6);
+  if (px !== lastX) {
+    lastX = px;
+    root.style.setProperty("--parallax-x", `${px}px`);
+  }
+  if (py !== lastY) {
+    lastY = py;
+    root.style.setProperty("--parallax-y", `${py}px`);
+  }
 });
