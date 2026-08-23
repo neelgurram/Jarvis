@@ -13,7 +13,7 @@ css.textContent = `
   position: fixed; inset: 0; z-index: 95;
   display: flex; align-items: center; justify-content: center;
   background: radial-gradient(ellipse at 50% 40%, rgba(7,26,46,.97), rgba(1,4,10,.99));
-  backdrop-filter: blur(10px);
+  backdrop-filter: var(--glass-blur);
 }
 .lock-box { text-align: center; animation: materialize .3s var(--ease-holo); }
 .lock-title {

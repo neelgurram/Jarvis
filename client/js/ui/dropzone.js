@@ -14,7 +14,7 @@ if (!style) {
   #dropzone-overlay {
     position: fixed; inset: 0; z-index: 400; display: none;
     align-items: center; justify-content: center; pointer-events: none;
-    background: rgba(2, 6, 16, 0.72); backdrop-filter: blur(4px);
+    background: rgba(2, 6, 16, 0.72); backdrop-filter: var(--glass-blur);
   }
   #dropzone-overlay.show { display: flex; }
   #dropzone-overlay .dz-frame {

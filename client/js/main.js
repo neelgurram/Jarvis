@@ -40,6 +40,19 @@ if (SIM_DISPLAY) {
 // in only when the pointer reaches the left rail. Panels also open on command.
 if (!HOLO_DISPLAY) document.body.classList.add("declutter");
 
+// GLASS SWITCH. backdrop-filter is off by default because its backdrop includes
+// the WebGL canvas, which repaints every frame — so each glass element
+// re-snapshots its backdrop 60 times a second, and on real hardware a failed
+// snapshot paints that element's whole composited region black for a frame.
+// `?glass=1` turns it back on, which is the fastest way to confirm the cause on
+// a machine where it reproduces.
+try {
+  if (new URLSearchParams(location.search).get("glass") === "1") {
+    document.documentElement.style.setProperty(
+      "--glass-blur", "blur(14px) saturate(1.2)");
+  }
+} catch { /* no-op */ }
+
 /* ---------- boot sequence (rings converge -> systems type -> ONLINE flare)
    Under 3s end to end, skippable with a click or any key. Every timer is
    registered so a skip cancels the whole reel instead of firing into a

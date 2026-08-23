@@ -29,7 +29,7 @@ if (!style) {
     color: var(--cyan-100, #eafcff);
     padding: 3px 9px; border: 1px solid rgba(77,232,255,.32); border-radius: 4px;
     background: rgba(3,12,24,.72);
-    backdrop-filter: blur(7px) saturate(1.15); -webkit-backdrop-filter: blur(7px) saturate(1.15);
+    backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
     box-shadow: 0 2px 14px rgba(0,0,0,.5);
     white-space: nowrap; z-index: 40;
     animation: holo-label-in .16s var(--ease-holo, ease-out);
@@ -41,7 +41,7 @@ if (!style) {
     background: linear-gradient(180deg, rgba(9,26,44,.82), rgba(3,12,24,.88));
     border: 1px solid rgba(77,232,255,.30); border-left: 2px solid var(--cyan-400);
     border-radius: 7px; padding: 9px 11px 10px;
-    backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
+    backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
     box-shadow: 0 8px 28px rgba(0,0,0,.58);
     opacity: 0; animation: holo-card-in .22s var(--ease-holo) forwards;
     /* NO transform transition — update() writes transform every frame and a

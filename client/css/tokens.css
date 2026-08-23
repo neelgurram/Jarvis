@@ -38,15 +38,27 @@
   /* glass: a cool tinted pane, not a muddy grey wash */
   --glass: linear-gradient(180deg, rgba(9, 26, 44, 0.78), rgba(3, 12, 24, 0.86));
   --glass-flat: rgba(6, 19, 33, 0.82);
-  --glass-blur: blur(14px) saturate(1.2);
+  /* GLASS IS OFF BY DEFAULT.
+     backdrop-filter's backdrop includes the WebGL canvas underneath it, and
+     that canvas repaints sixty times a second — so every one of the eleven
+     glass elements re-snapshotted its backdrop every frame. On a real GPU a
+     failed snapshot paints the element's whole composited region BLACK for one
+     frame, which is the flashing black box. It never reproduces in software
+     rendering, which is why two screenshot-based investigations came back
+     clean while it kept happening.
+
+     The plates are opaque enough to read without it. `?glass=1` turns it back
+     on for comparison. */
+  --glass-blur: none;
+  --glass-blur-on: blur(14px) saturate(1.2);
   --glass-inset: inset 0 1px 0 rgba(124, 235, 255, 0.13);
 
   /* edge-lit glass — the material every floating plate is cut from.
      Sheen sits ON TOP of the pane; the rim is a crisp 1px luminous border. */
   --plate: linear-gradient(158deg,
-            rgba(16, 41, 66, 0.80) 0%,
-            rgba(7, 24, 43, 0.86) 42%,
-            rgba(3, 12, 24, 0.90) 100%);
+            rgba(16, 41, 66, 0.92) 0%,
+            rgba(7, 24, 43, 0.95) 42%,
+            rgba(3, 12, 24, 0.97) 100%);
   --plate-sheen: linear-gradient(150deg,
             rgba(124, 235, 255, 0.14) 0%,
             rgba(124, 235, 255, 0.03) 26%,
@@ -115,12 +127,12 @@
    The 3D itself is compositor work and stays — what actually costs frames is
    the backdrop blur, so that is what gets cut hardest. */
 body.q-low {
-  --glass-blur: blur(4px) saturate(1.05);
+  --glass-blur: none;
   --perspective: 2400px;
   --tilt-max: 1.8deg;
   --depth-back: -22px;
 }
-body.q-med { --glass-blur: blur(9px) saturate(1.15); --tilt-max: 2.6deg; --depth-back: -32px; }
+body.q-med { --glass-blur: none; --tilt-max: 2.6deg; --depth-back: -32px; }
 
 @media (prefers-reduced-motion: reduce) {
   :root { --tilt-max: 0deg; --depth-back: 0px; --t-slow: 0.01s; }

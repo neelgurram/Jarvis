@@ -762,7 +762,7 @@ if (!styleEl) {
       bottom: 90px; display: flex; align-items: center; gap: 8px;
       padding: 9px 13px; border: 1px solid rgba(77,232,255,.28); border-radius: 10px;
       background: linear-gradient(180deg, rgba(9,26,44,.80), rgba(3,12,24,.86));
-      backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
       box-shadow: 0 10px 34px rgba(0,0,0,.55), inset 0 1px 0 rgba(124,235,255,.14);
       z-index: 41; pointer-events: auto;
       font-family: var(--f-mono, monospace); max-width: 92vw; flex-wrap: wrap;
@@ -799,7 +799,7 @@ if (!styleEl) {
       width: 218px; max-height: 66vh; overflow-y: auto; z-index: 40;
       padding: 11px 10px 10px; border: 1px solid rgba(77,232,255,.22); border-radius: 10px;
       background: linear-gradient(180deg, rgba(9,26,44,.78), rgba(3,12,24,.84));
-      backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
       box-shadow: 0 12px 36px rgba(0,0,0,.5), inset 0 1px 0 rgba(124,235,255,.12);
       font-family: var(--f-mono, monospace); pointer-events: auto;
       scrollbar-width: thin; scrollbar-color: rgba(77,232,255,.28) transparent;
@@ -841,7 +841,7 @@ if (!styleEl) {
       background: linear-gradient(180deg, rgba(9,26,44,.82), rgba(3,12,24,.88));
       border: 1px solid rgba(77,232,255,.30); border-left: 2px solid var(--cyan-400, #4de8ff);
       border-radius: 7px; padding: 8px 10px 9px;
-      backdrop-filter: blur(12px) saturate(1.2); -webkit-backdrop-filter: blur(12px) saturate(1.2);
+      backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
       box-shadow: 0 8px 26px rgba(0,0,0,.55);
       font-family: var(--f-ui, sans-serif);
       opacity: 0; animation: dc-in .22s var(--ease-holo, ease-out) forwards;

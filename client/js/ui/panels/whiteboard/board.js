@@ -51,7 +51,7 @@ import { createTools } from "./tools.js";
   .wb-hide{opacity:0;pointer-events:none;}
   .wb-modal{position:absolute;left:50%;top:14%;transform:translateX(-50%);z-index:6;width:min(330px,86%);
     max-height:72%;overflow:auto;padding:13px;background:var(--glass);border:1px solid var(--a-border);
-    border-radius:8px;backdrop-filter:blur(10px);box-shadow:0 0 26px rgba(0,0,0,.55);}
+    border-radius:8px;backdrop-filter: var(--glass-blur);box-shadow:0 0 26px rgba(0,0,0,.55);}
   .wb-modal h4{font-family:var(--f-display);font-size:10.5px;letter-spacing:3px;color:var(--cyan-400);
     margin:0 0 10px;display:flex;justify-content:space-between;align-items:center;}
   .wb-x{cursor:pointer;color:var(--text-dim);border:1px solid var(--a-border);background:transparent;

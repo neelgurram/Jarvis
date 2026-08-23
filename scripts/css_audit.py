@@ -131,6 +131,20 @@ def audit() -> list[str]:
             f"{base}: has backdrop-filter in {has_backdrop[base]} and a static "
             f"`filter` in {has_filter[base]} — same element, black-box conflict"
         )
+
+    # Every backdrop-filter must go through --glass-blur. The blur's backdrop
+    # includes the WebGL canvas, which repaints every frame, so each glass
+    # element re-snapshots its backdrop 60 times a second and a failed snapshot
+    # paints black. One token means one switch can turn all of them off; a
+    # literal blur written directly re-introduces the bug for that element and
+    # nothing else would notice.
+    for path, text in srcs.items():
+        rel = os.path.relpath(path, ROOT)
+        for m in re.finditer(r"backdrop-filter:\s*blur\([^;]*", text):
+            problems.append(
+                f"{rel}: literal `{m.group(0)[:44]}` — use var(--glass-blur) so "
+                f"the glass switch governs it"
+            )
     return problems
 
 

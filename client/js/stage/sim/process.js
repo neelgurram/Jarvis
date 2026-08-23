@@ -951,7 +951,7 @@ if (!styleEl) {
       padding: 12px 13px 11px; border-radius: 10px;
       border: 1px solid var(--a-border, rgba(77,232,255,.35));
       background: linear-gradient(180deg, rgba(7,26,46,.84), rgba(3,13,26,.80));
-      backdrop-filter: blur(10px);
+      backdrop-filter: var(--glass-blur);
       box-shadow: inset 0 1px 0 rgba(191,244,255,.10), 0 20px 50px -24px #000;
       opacity: 0; transform: translateY(-8px);
       transition: opacity .3s var(--ease-holo, ease), transform .3s var(--ease-holo, ease);
@@ -990,7 +990,7 @@ if (!styleEl) {
       position: absolute; left: 18px; bottom: calc(var(--console-h, 62px) + 18px);
       display: flex; gap: 8px; align-items: center; z-index: 43; pointer-events: auto;
       padding: 7px 10px; border: 1px solid var(--a-border, rgba(77,232,255,.35));
-      border-radius: 8px; background: rgba(4,16,31,.72); backdrop-filter: blur(9px);
+      border-radius: 8px; background: rgba(4,16,31,.72); backdrop-filter: var(--glass-blur);
       font-family: var(--f-mono, monospace);
       opacity: 0; transform: translateY(6px);
       transition: opacity .3s var(--ease-holo, ease), transform .3s var(--ease-holo, ease);

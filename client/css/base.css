@@ -439,7 +439,7 @@ body.declutter #dock:hover {
   position: fixed; bottom: 0; left: 0; right: 0; height: var(--console-h); z-index: 40;
   display: flex; align-items: center; justify-content: center; padding: 0 var(--s-4);
   background: linear-gradient(0deg, rgba(3,12,24,0.97), rgba(4,16,31,0.55) 62%, transparent);
-  backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
 }
 #console::before { /* edge-lit top rule, brightest under the bar */
   content: ""; position: absolute; left: 0; right: 0; top: 0; height: 1px;
@@ -529,7 +529,7 @@ body.declutter #dock:hover {
   padding: 5px 13px; border-radius: var(--r-pill);
   background: rgba(4,16,31,0.82); border: 1px solid var(--a-hairline);
   color: var(--text-dim); font-family: var(--f-mono); font-size: 10px; letter-spacing: 1.6px;
-  backdrop-filter: blur(9px); -webkit-backdrop-filter: blur(9px);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--shadow-1);
   animation: chip-pop 0.4s var(--ease-spring) backwards;
   transition: color var(--t-fast) var(--ease-out), border-color var(--t-fast) var(--ease-out),
@@ -634,7 +634,7 @@ body.declutter #dock:hover {
 .confirm-overlay {
   position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center;
   background: radial-gradient(ellipse at 50% 45%, rgba(3,12,24,0.6), rgba(1,4,10,0.86));
-  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
   animation: materialize-glass 0.2s var(--ease-holo);
 }
 .confirm-box {
@@ -701,7 +701,7 @@ body.declutter #dock:hover {
   background: linear-gradient(180deg, rgba(7,24,43,0.66), rgba(3,12,24,0.72));
   border: 1px solid var(--a-hairline);
   border-radius: var(--r-md);
-  backdrop-filter: blur(10px) saturate(1.15); -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
   box-shadow: var(--shadow-1), var(--rim-top);
   font-family: var(--f-mono); font-size: 10.5px; color: var(--text-dim); letter-spacing: 1.2px;
   line-height: 1.5;
@@ -859,7 +859,7 @@ body.declutter #dock:hover {
   gap: var(--s-4); padding: 0 var(--s-5);
   background: linear-gradient(180deg, rgba(4,16,31,0.86), rgba(4,16,31,0.10));
   border-bottom: 1px solid var(--a-hairline);
-  backdrop-filter: blur(12px) saturate(1.15); -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
   animation: materialize-glass var(--t-mid) var(--ease-holo);
 }
 #sim-head .sh-side { display: flex; align-items: center; gap: var(--s-3); min-width: 0; }

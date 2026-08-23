@@ -1024,8 +1024,8 @@ if (!styleEl) {
       font-family: var(--f-mono, monospace); font-size: 10.5px; letter-spacing: 1.6px;
       color: var(--cyan-100, #eafcff); padding: 3px 9px 3px 10px;
       border: 1px solid rgba(77,232,255,.34); border-radius: 4px;
-      background: rgba(3,12,24,0.72); backdrop-filter: blur(7px) saturate(1.15);
-      -webkit-backdrop-filter: blur(7px) saturate(1.15);
+      background: rgba(3,12,24,0.72); backdrop-filter: var(--glass-blur);
+      -webkit-backdrop-filter: var(--glass-blur);
       box-shadow: 0 2px 14px rgba(0,0,0,.5), 0 0 0 1px rgba(0,0,0,.25);
       white-space: nowrap; z-index: 40;
       animation: molsim-fade .16s var(--ease-holo, ease-out);
@@ -1038,7 +1038,7 @@ if (!styleEl) {
       bottom: 90px; display: flex; flex-direction: column; align-items: center; gap: 8px;
       padding: 9px 14px 10px; border: 1px solid rgba(77,232,255,.28); border-radius: 10px;
       background: linear-gradient(180deg, rgba(9,26,44,.80), rgba(3,12,24,.86));
-      backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2);
+      backdrop-filter: var(--glass-blur); -webkit-backdrop-filter: var(--glass-blur);
       box-shadow: 0 10px 34px rgba(0,0,0,.55), inset 0 1px 0 rgba(124,235,255,.14);
       z-index: 41; pointer-events: auto; font-family: var(--f-mono, monospace);
       max-width: min(760px, 92vw);

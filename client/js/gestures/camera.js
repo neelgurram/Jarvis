@@ -83,7 +83,7 @@ function injectStyles() {
     #gesture-cam{position:absolute;left:12px;bottom:calc(var(--console-h,62px) + 12px);
       width:170px;z-index:33;background:var(--glass,rgba(7,22,38,.66));
       border:1px solid var(--a-border,rgba(77,232,255,.35));border-radius:8px;
-      overflow:hidden;backdrop-filter:blur(8px);pointer-events:auto;
+      overflow:hidden;backdrop-filter: var(--glass-blur);pointer-events:auto;
       box-shadow:0 0 22px rgba(0,0,0,.5),inset 0 0 18px rgba(77,232,255,.04);}
     #gesture-cam .gcam-head{display:flex;align-items:center;gap:6px;padding:5px 7px;
       border-bottom:1px solid rgba(77,232,255,.16);}
