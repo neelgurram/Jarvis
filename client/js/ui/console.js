@@ -11,6 +11,9 @@ import { addUser } from "./transcript.js";
 const input = document.getElementById("cmd-input");
 const execBtn = document.getElementById("exec-btn");
 const micBtn = document.getElementById("mic-btn");
+// This device is not the machine JARVIS runs on.
+const REMOTE = !/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i
+  .test(location.hostname);
 const meterFill = document.getElementById("voice-meter-fill");
 const voiceChip = document.getElementById("voice-chip");
 const bar = document.getElementById("console-bar");
@@ -168,7 +171,10 @@ JBus.on("voice.mode", (d) => {
   voiceMode = { ...voiceMode, ...d };
   const local = voiceMode.stt === "local" || voiceMode.tts === "local";
   sleeping = local && !voiceMode.wake && /sleep/i.test(voiceMode.reason || "");
-  voiceChip.textContent = sleeping ? "SLEEPING"
+  // On a remote device the host's wake word is irrelevant — it cannot hear
+  // you. Say what actually works here instead of reporting the PC's state.
+  voiceChip.textContent = REMOTE ? "TAP TO TALK"
+    : sleeping ? "SLEEPING"
     : voiceMode.standby && voiceMode.wake ? "STANDBY"
     : voiceMode.wake ? "WAKE ON"
     : local ? "VOICE LOCAL" : "VOICE WEB";
@@ -217,8 +223,14 @@ JBus.on("voice.level", (d) => {
 
 // Mic button: with local wake live it acts as barge-in; else browser SR toggle
 // (browser SR handler attaches in core/speech-in.js at Stage 3).
+//
+// NOT on a remote device. voiceMode.wake describes the HOST's wake word, which
+// is listening through a microphone attached to the PC — it cannot hear the
+// person holding an iPad in another room. Treating the tap as barge-in there
+// meant the only control for talking to him was wired to "stop talking", so he
+// spoke on the iPad and was permanently deaf to it. Remote taps open the mic.
 micBtn.addEventListener("click", () => {
-  if (voiceMode.wake) {
+  if (voiceMode.wake && !REMOTE) {
     JBus.send("voice.interrupt", {});
     speechSynthesis.cancel?.();
   } else {

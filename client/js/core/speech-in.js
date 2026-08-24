@@ -7,6 +7,19 @@ import { JBus } from "./bus.js";
 let voiceMode = { stt: "browser", tts: "browser", wake: false };
 JBus.on("voice.mode", (d) => { voiceMode = { ...voiceMode, ...d }; });
 
+// A REMOTE device always uses its OWN microphone.
+//
+// "The server owns the mic" is right for the machine JARVIS runs on and exactly
+// wrong for a device sitting somewhere else: the host reports stt:"local"
+// because it has Whisper and a microphone, so an iPad refused to listen at all
+// and JARVIS heard only whatever reached the PC's mic in another room. He would
+// answer, out loud, on the iPad — and be deaf to the person holding it.
+const REMOTE = !/^(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])$/i
+  .test(location.hostname);
+function serverOwnsMic() {
+  return !REMOTE && voiceMode.stt === "local";
+}
+
 const input = document.getElementById("cmd-input");
 const micBtn = document.getElementById("mic-btn");
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -48,7 +61,14 @@ function stopAnalyser() {
 
 /* ---------- browser speech recognition ---------- */
 function startListening() {
-  if (!SR) { window.toast?.("warn", "Speech recognition not supported in this browser."); return; }
+  if (!SR) {
+    window.toast?.("warn", REMOTE
+      ? "This browser can't do speech recognition — type instead, or use Safari."
+      : "Speech recognition not supported in this browser.");
+    try { JBus.send("client.diag", { state: "no-speech-recognition",
+                                     ua: navigator.userAgent.slice(0, 60) }); } catch {}
+    return;
+  }
   if (listening) return;
   listening = true;
   micBtn.classList.add("listening");
@@ -88,7 +108,10 @@ function stopListening(fromEnd = false) {
 
 /* ---------- follow-up window (browser mode only, Phase 2 step 8) ---------- */
 JBus.on("chat.reply", (d) => {
-  if (voiceMode.stt === "local" || !d?.speak || !window.__micWasUsed) return;
+  if (serverOwnsMic() || !window.__micWasUsed) return;
+  // A streamed reply carries speak:false and spoken:true — requiring speak
+  // here meant the follow-up window never opened once streaming landed.
+  if (!d?.speak && !d?.spoken) return;
   clearTimeout(followupTimer);
   const wait = setInterval(() => {
     if (!speechSynthesis.speaking) {
@@ -101,7 +124,7 @@ JBus.on("chat.reply", (d) => {
 });
 
 JBus.on("mic.toggle", () => {
-  if (voiceMode.stt === "local") return; // server owns the mic
+  if (serverOwnsMic()) return;           // the host is listening for us
   window.__micWasUsed = true;
   listening ? stopListening() : startListening();
 });
