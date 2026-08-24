@@ -120,9 +120,28 @@ function getCtx() {
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
   return audioCtx;
 }
-// iOS blocks audio until a user gesture — unlock the context on first touch.
+// iOS blocks audio until a user gesture. Two SEPARATE locks have to be opened:
+// the AudioContext (for the browser speech-synthesis fallback and anything
+// WebAudio) and media-element playback, which is what actually carries JARVIS's
+// voice on a remote device. Priming only the context leaves the first real
+// utterance rejected with NotAllowedError, and iOS gives you no second chance
+// until the next tap.
+let mediaUnlocked = false;
 if (REMOTE) {
-  const unlock = () => getCtx();
+  const unlock = () => {
+    getCtx();
+    if (mediaUnlocked) return;
+    mediaUnlocked = true;
+    try {
+      // A moment of silence, played inside the gesture, is enough to open the
+      // media lock for every element that follows.
+      const a = new Audio(
+        "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAA" +
+        "ZGF0YQAAAAA=");
+      a.volume = 0.01;
+      a.play().catch(() => { mediaUnlocked = false; });
+    } catch { mediaUnlocked = false; }
+  };
   ["pointerdown", "touchend", "keydown"].forEach((ev) =>
     window.addEventListener(ev, unlock, { passive: true }));
 }
@@ -130,7 +149,7 @@ if (REMOTE) {
 let curSource = null; // AudioBufferSourceNode currently playing
 let rafId = 0;
 let remotePending = false;
-const remoteQueue = [];      // [{ text, buffer: Promise<AudioBuffer|null> }]
+const remoteQueue = [];      // [{ text, url: Promise<string|null> }]
 let remoteDraining = false;
 
 function finishRemote() {
@@ -144,7 +163,11 @@ function stopRemote() {
   remoteQueue.length = 0;
   remoteDraining = false;
   if (curSource) {
-    try { curSource.onended = null; curSource.stop(); } catch {}
+    try {
+      curSource.onended = null;
+      if (typeof curSource.pause === "function") curSource.pause();
+      else if (typeof curSource.stop === "function") curSource.stop();
+    } catch {}
     curSource = null;
   }
   finishRemote();
@@ -163,22 +186,23 @@ function stopRemote() {
 // start/end fire once for the whole run rather than once per sentence, or the
 // orb would flicker between speaking and idle on every full stop.
 async function fetchTts(text) {
-  const ctx = getCtx();
-  if (!ctx) return null;
   const pin = sessionStorage.getItem("jarvis.pin") || "";
   const res = await fetch(`/api/tts?text=${encodeURIComponent(text)}`, {
     headers: pin ? { "x-jarvis-pin": pin } : {},
   });
   if (!res.ok) throw new Error("tts " + res.status);
-  return ctx.decodeAudioData(await res.arrayBuffer());
+  // A BLOB URL, not an AudioBuffer. Playback goes through an <audio> element
+  // because on iOS the hardware silent switch mutes WebAudio and does NOT mute
+  // media elements — the failure mode being a device that fetches the audio,
+  // reports a running context, and plays absolutely nothing. The blob keeps the
+  // PIN header on the fetch, which an <audio src> could not send itself.
+  return URL.createObjectURL(await res.blob());
 }
 
 function speakRemote(rawText) {
   const text = (rawText || "").trim().slice(0, 1000);
   if (!text) return;
-  if (!getCtx()) { speak(rawText); return; }   // no WebAudio — device voice
-  // Kick the request off now, not when its turn comes round.
-  remoteQueue.push({ text, buffer: fetchTts(text).catch(() => null) });
+  remoteQueue.push({ text, url: fetchTts(text).catch(() => null) });
   if (!remoteDraining) drainRemote();
 }
 
@@ -189,11 +213,11 @@ async function drainRemote() {
   try {
     while (remoteQueue.length) {
       const item = remoteQueue.shift();
-      let buf = null;
-      try { buf = await item.buffer; } catch { buf = null; }
-      if (!remoteDraining) return;             // stopped while we waited
-      if (!buf) { speak(item.text); continue; } // Piper unavailable — device voice
-      await playBuffer(buf);
+      let url = null;
+      try { url = await item.url; } catch { url = null; }
+      if (!remoteDraining) return;              // stopped while we waited
+      if (!url) { speak(item.text); continue; } // no host voice — device voice
+      await playUrl(url, item.text);
     }
   } finally {
     remoteDraining = false;
@@ -201,36 +225,65 @@ async function drainRemote() {
   }
 }
 
-function playBuffer(buf) {
-  const ctx = getCtx();
-  if (!ctx) return Promise.resolve();
+function playUrl(url, text) {
   return new Promise((done) => {
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 256;
-    src.connect(analyser);
-    analyser.connect(ctx.destination);
-    curSource = src;
-    const data = new Uint8Array(analyser.frequencyBinCount);
-    const tick = () => {
-      if (curSource !== src) return;
-      analyser.getByteFrequencyData(data);
-      let sum = 0;
-      for (let i = 0; i < data.length; i++) sum += data[i];
-      JBus.emitLocal("voice.level", {
-        level: Math.min(1, sum / data.length / 110), source: "remote",
-      });
-      rafId = requestAnimationFrame(tick);
-    };
-    src.onended = () => {
-      if (curSource === src) curSource = null;
-      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    const el = new Audio();
+    curSource = el;
+    el.src = url;
+    el.preload = "auto";
+    let settled = false;
+    const finish = (why) => {
+      if (settled) return;
+      settled = true;
+      if (curSource === el) curSource = null;
+      if (levelTimer) { clearInterval(levelTimer); levelTimer = 0; }
+      JBus.emitLocal("voice.level", { level: 0, source: "remote" });
+      try { URL.revokeObjectURL(url); } catch {}
+      if (why) reportAudio(why, el);
       done();
     };
-    src.start();
-    rafId = requestAnimationFrame(tick);
+    el.onended = () => finish(null);
+    el.onerror = () => finish("element-error");
+
+    // The orb still needs something to react to. A media element has no
+    // analyser without routing it back through WebAudio — which would put it
+    // back under the silent switch — so drive a gentle envelope off playback
+    // position instead. Less exact, and it actually makes sound.
+    let levelTimer = 0;
+    el.onplaying = () => {
+      levelTimer = setInterval(() => {
+        if (el.paused || el.ended) return;
+        const wobble = 0.35 + 0.3 * Math.abs(Math.sin(el.currentTime * 9));
+        JBus.emitLocal("voice.level", { level: wobble, source: "remote" });
+      }, 60);
+    };
+
+    el.play().then(() => reportAudio("playing", el))
+      .catch((err) => {
+        // Autoplay refused: iOS has not seen a qualifying gesture yet.
+        reportAudio("play-rejected: " + (err && err.name), el);
+        finish(null);
+      });
   });
+}
+
+// Tell the host what actually happened. iOS can return 200 for every request,
+// decode fine, and still be silent for several unrelated reasons; the device is
+// the only thing that can tell them apart.
+let lastDiag = "";
+function reportAudio(state, el) {
+  const ctx = audioCtx;
+  const diag = {
+    state,
+    ctx: ctx ? ctx.state : "none",
+    muted: el ? el.muted : null,
+    volume: el ? el.volume : null,
+    ua: navigator.userAgent.slice(0, 60),
+  };
+  const key = state + "|" + diag.ctx;
+  if (key === lastDiag) return;      // one line per distinct condition
+  lastDiag = key;
+  try { JBus.send("client.diag", diag); } catch {}
 }
 
 function stopAll() { stop(); stopRemote(); }

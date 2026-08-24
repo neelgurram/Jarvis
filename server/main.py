@@ -56,9 +56,26 @@ CLIENT_PUB_ALLOW = (
     "budget.get", "telemetry.get", "memory.command", "voice.transcript",
     "voice.interrupt", "voice.command", "screen.stream", "desktop.abort",
     "lecture.command", "lecture.frame", "study.command",
+    # A remote device reporting its own audio state. Without this the only
+    # way to tell why an iPad is silent is to guess, and iOS has several
+    # distinct ways to be silent while every request returns 200.
+    "client.diag",
 )
 
 # Topic patterns forwarded OUT to every connected client.
+# A remote device tells us how its audio actually went. iOS can return 200 for
+# every request, decode the audio, report a running AudioContext, and still play
+# nothing — the silent switch mutes WebAudio (but not <audio> elements), and a
+# context created before the first tap stays suspended. Guessing between those
+# from the server is impossible, so the device says which one it is.
+async def _log_client_diag(topic, data) -> None:
+    d = data if isinstance(data, dict) else {}
+    logging.getLogger("jarvis.client").warning("client diag: %s", d)
+
+
+bus.subscribe("client.diag", _log_client_diag)
+
+
 CLIENT_FWD_PATTERNS = (
     "chat.*", "ui.*", "confirm.request", "hologram.*", "molsim.*", "whiteboard.*",
     "telemetry.update", "budget.*", "smarthome.*", "lab.*", "tutor.*",
