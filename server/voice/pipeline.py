@@ -108,6 +108,15 @@ class VoicePipeline:
                 raise RuntimeError("piper not importable")
             if speaker_mod.find_voice(s.voices_dir, s.piper_voice) is None:
                 raise RuntimeError(f"voice {s.piper_voice} not downloaded")
+            # Piper being installed is NOT enough — something has to play the
+            # audio. Without this check a machine with no usable output device
+            # reports tts:local, the client stays quiet because it believes the
+            # host is speaking, and the host cannot. Total silence, everything
+            # green.
+            from . import audio_io as _aio
+            playable, why = _aio.can_play()
+            if not playable:
+                raise RuntimeError(why)
             self._tts_ok = True
             self.mode["tts"] = "local"
         except Exception as e:
@@ -297,9 +306,22 @@ class VoicePipeline:
         if self._host_speaks():
             await self._speak((data or {}).get("text", ""), final=False)
 
+    def _why_silent(self) -> str:
+        """Why the host is not going to speak. Silence with no explanation is
+        the worst failure this system has: everything reports healthy and
+        nothing comes out, and the reason sits three layers down in a thread."""
+        if not self._tts_ok:
+            return "local TTS unavailable (see voice.mode reason)"
+        left = self._remote_claim_until - time.monotonic()
+        if left > 0:
+            return f"a remote device holds the audio claim for another {left:.1f}s"
+        return "unknown"
+
     async def _on_reply(self, topic, data) -> None:
         d = data or {}
         if not self._host_speaks():
+            if d.get("speak") or d.get("spoken"):
+                log.warning("host silent — %s", self._why_silent())
             return
         if d.get("speak"):
             await self._speak(d.get("text", ""), final=True)
