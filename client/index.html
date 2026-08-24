@@ -9,6 +9,10 @@
 <title>J.A.R.V.I.S.</title>
 <link rel="manifest" href="manifest.webmanifest" />
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml" />
+<!-- iOS ignores SVG for the home-screen tile, so without a PNG here "Add to
+     Home Screen" saves a screenshot of the page instead of the icon. -->
+<link rel="apple-touch-icon" sizes="180x180" href="assets/icons/icon-180.png" />
+<meta name="apple-mobile-web-app-title" content="JARVIS" />
 <link rel="stylesheet" href="css/fonts.css" />
 <link rel="stylesheet" href="css/tokens.css" />
 <link rel="stylesheet" href="css/base.css" />

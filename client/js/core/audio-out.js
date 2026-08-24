@@ -130,6 +130,8 @@ if (REMOTE) {
 let curSource = null; // AudioBufferSourceNode currently playing
 let rafId = 0;
 let remotePending = false;
+const remoteQueue = [];      // [{ text, buffer: Promise<AudioBuffer|null> }]
+let remoteDraining = false;
 
 function finishRemote() {
   if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
@@ -137,6 +139,10 @@ function finishRemote() {
   if (remotePending) { remotePending = false; speakingEnd(); }
 }
 function stopRemote() {
+  // Drop the queue FIRST: silencing only the sentence in flight leaves the
+  // rest to arrive a moment later, which is not what "stop" means.
+  remoteQueue.length = 0;
+  remoteDraining = false;
   if (curSource) {
     try { curSource.onended = null; curSource.stop(); } catch {}
     curSource = null;
@@ -144,48 +150,87 @@ function stopRemote() {
   finishRemote();
 }
 
-async function speakRemote(rawText) {
+// REMOTE PLAYBACK QUEUE.
+//
+// A streamed reply arrives one SENTENCE at a time, and the old speakRemote
+// called stopRemote() on every call — "never talk over the previous reply".
+// That was right when a reply was one message and catastrophic once it is five:
+// each sentence killed the one before it, so a remote device played only the
+// LAST sentence of everything he said.
+//
+// So: fetch every fragment IMMEDIATELY (they overlap, which hides the per
+// sentence round trip to /api/tts) but play them strictly in order. speaking
+// start/end fire once for the whole run rather than once per sentence, or the
+// orb would flicker between speaking and idle on every full stop.
+async function fetchTts(text) {
+  const ctx = getCtx();
+  if (!ctx) return null;
+  const pin = sessionStorage.getItem("jarvis.pin") || "";
+  const res = await fetch(`/api/tts?text=${encodeURIComponent(text)}`, {
+    headers: pin ? { "x-jarvis-pin": pin } : {},
+  });
+  if (!res.ok) throw new Error("tts " + res.status);
+  return ctx.decodeAudioData(await res.arrayBuffer());
+}
+
+function speakRemote(rawText) {
   const text = (rawText || "").trim().slice(0, 1000);
   if (!text) return;
-  const ctx = getCtx();
-  if (!ctx) { speak(rawText); return; } // no WebAudio — use browser voice
-  let buf;
-  try {
-    const pin = sessionStorage.getItem("jarvis.pin") || "";
-    const res = await fetch(`/api/tts?text=${encodeURIComponent(text)}`, {
-      headers: pin ? { "x-jarvis-pin": pin } : {},
-    });
-    if (!res.ok) throw new Error("tts " + res.status);
-    buf = await ctx.decodeAudioData(await res.arrayBuffer());
-  } catch (e) {
-    // Piper not set up on the host, or offline — speak with the device voice.
-    speak(rawText);
-    return;
-  }
-  stopRemote(); // never talk over the previous reply
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  const analyser = ctx.createAnalyser();
-  analyser.fftSize = 256;
-  src.connect(analyser);
-  analyser.connect(ctx.destination);
-  curSource = src;
-  remotePending = true;
+  if (!getCtx()) { speak(rawText); return; }   // no WebAudio — device voice
+  // Kick the request off now, not when its turn comes round.
+  remoteQueue.push({ text, buffer: fetchTts(text).catch(() => null) });
+  if (!remoteDraining) drainRemote();
+}
+
+async function drainRemote() {
+  remoteDraining = true;
   speakingStart();
-  const data = new Uint8Array(analyser.frequencyBinCount);
-  const tick = () => {
-    if (!curSource) return;
-    analyser.getByteFrequencyData(data);
-    let sum = 0;
-    for (let i = 0; i < data.length; i++) sum += data[i];
-    JBus.emitLocal("voice.level", {
-      level: Math.min(1, sum / data.length / 110), source: "remote",
-    });
+  remotePending = true;
+  try {
+    while (remoteQueue.length) {
+      const item = remoteQueue.shift();
+      let buf = null;
+      try { buf = await item.buffer; } catch { buf = null; }
+      if (!remoteDraining) return;             // stopped while we waited
+      if (!buf) { speak(item.text); continue; } // Piper unavailable — device voice
+      await playBuffer(buf);
+    }
+  } finally {
+    remoteDraining = false;
+    finishRemote();
+  }
+}
+
+function playBuffer(buf) {
+  const ctx = getCtx();
+  if (!ctx) return Promise.resolve();
+  return new Promise((done) => {
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+    analyser.connect(ctx.destination);
+    curSource = src;
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    const tick = () => {
+      if (curSource !== src) return;
+      analyser.getByteFrequencyData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) sum += data[i];
+      JBus.emitLocal("voice.level", {
+        level: Math.min(1, sum / data.length / 110), source: "remote",
+      });
+      rafId = requestAnimationFrame(tick);
+    };
+    src.onended = () => {
+      if (curSource === src) curSource = null;
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      done();
+    };
+    src.start();
     rafId = requestAnimationFrame(tick);
-  };
-  src.onended = () => { if (curSource === src) { curSource = null; finishRemote(); } };
-  src.start();
-  rafId = requestAnimationFrame(tick);
+  });
 }
 
 function stopAll() { stop(); stopRemote(); }
