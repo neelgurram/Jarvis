@@ -126,20 +126,44 @@ function getCtx() {
 // voice on a remote device. Priming only the context leaves the first real
 // utterance rejected with NotAllowedError, and iOS gives you no second chance
 // until the next tap.
+// ONE element, unlocked once, reused for every utterance.
+//
+// iOS does not grant a blanket permission when you play audio inside a gesture:
+// it unlocks THAT ELEMENT. A fresh `new Audio()` per reply is therefore still
+// locked, and every single one is rejected with NotAllowedError — which is
+// exactly what the device reported. The element below is created up front,
+// primed with a moment of silence on the first tap, and then only ever has its
+// `src` swapped.
 let mediaUnlocked = false;
+let sharedAudio = null;
+
+const SILENCE =
+  "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAA" +
+  "ZGF0YQAAAAA=";
+
+function audioEl() {
+  if (!sharedAudio) {
+    sharedAudio = new Audio();
+    sharedAudio.preload = "auto";
+    sharedAudio.setAttribute("playsinline", "");   // iOS: never go fullscreen
+  }
+  return sharedAudio;
+}
+
 if (REMOTE) {
   const unlock = () => {
     getCtx();
     if (mediaUnlocked) return;
-    mediaUnlocked = true;
+    const el = audioEl();
     try {
-      // A moment of silence, played inside the gesture, is enough to open the
-      // media lock for every element that follows.
-      const a = new Audio(
-        "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAA" +
-        "ZGF0YQAAAAA=");
-      a.volume = 0.01;
-      a.play().catch(() => { mediaUnlocked = false; });
+      el.src = SILENCE;
+      const p = el.play();
+      if (p && p.then) {
+        p.then(() => { mediaUnlocked = true; })
+         .catch(() => { mediaUnlocked = false; });
+      } else {
+        mediaUnlocked = true;
+      }
     } catch { mediaUnlocked = false; }
   };
   ["pointerdown", "touchend", "keydown"].forEach((ev) =>
@@ -227,10 +251,10 @@ async function drainRemote() {
 
 function playUrl(url, text) {
   return new Promise((done) => {
-    const el = new Audio();
+    const el = audioEl();          // the element iOS actually unlocked
     curSource = el;
+    el.onended = el.onerror = el.onplaying = null;
     el.src = url;
-    el.preload = "auto";
     let settled = false;
     const finish = (why) => {
       if (settled) return;
@@ -258,10 +282,18 @@ function playUrl(url, text) {
       }, 60);
     };
 
-    el.play().then(() => reportAudio("playing", el))
+    el.play().then(() => { canPlayHere = true; reportAudio("playing", el); })
       .catch((err) => {
-        // Autoplay refused: iOS has not seen a qualifying gesture yet.
+        // Still refused. Rather than be silent, fall back to the device's own
+        // speech synthesis, which is governed by a separate permission.
         reportAudio("play-rejected: " + (err && err.name), el);
+        mediaUnlocked = false;
+        // HAND THE VOICE BACK, and stop taking it. While this device holds the
+        // audio claim the PC stays deliberately quiet, so a device that cannot
+        // play leaves the user with silence everywhere — the worst of both.
+        canPlayHere = false;
+        try { JBus.send("voice.command", { action: "audio_release" }); } catch {}
+        try { speak(text); } catch {}
         finish(null);
       });
   });
@@ -293,9 +325,19 @@ function stopAll() { stop(); stopRemote(); }
 // so the PC stays quiet. The moment the iPad sleeps or you switch away, the
 // heartbeat stops and the PC automatically speaks again within a few seconds —
 // no sticky state, so the PC is never left silent by accident.
+// A device only claims the voice if it can ACTUALLY PLAY IT. Claiming while
+// playback is refused mutes the PC and produces nothing here — silence in both
+// places, which is strictly worse than not claiming at all. Releasing once was
+// not enough either: the heartbeat simply re-claimed four seconds later.
+let canPlayHere = true;
+export function setCanPlayHere(v) { canPlayHere = !!v; }
+
 if (REMOTE) {
   let beat = 0;
-  const claim = () => JBus.send("voice.command", { action: "audio_claim" });
+  const claim = () => {
+    if (!canPlayHere) return;
+    JBus.send("voice.command", { action: "audio_claim" });
+  };
   const startBeat = () => {
     claim();
     if (!beat) beat = setInterval(claim, 4000);
