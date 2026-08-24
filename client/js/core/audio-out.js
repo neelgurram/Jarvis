@@ -347,4 +347,11 @@ JBus.on("chat.say", (d) => {
 // Interruption rule: any new user input silences him immediately.
 JBus.on("user.sent", stopAll);
 
-window.JarvisVoice = { speak, stop: stopAll };
+// `speaking()` lets the mic layer know not to open the microphone yet. On iOS
+// opening the mic switches the audio session to record and mutes playback, so
+// a follow-up window that starts too early silences the reply it is following.
+window.JarvisVoice = {
+  speak,
+  stop: stopAll,
+  speaking: () => pending > 0 || remoteDraining || remoteQueue.length > 0,
+};
