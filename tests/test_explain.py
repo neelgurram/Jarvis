@@ -257,6 +257,18 @@ def test_a_bare_hard_term_is_flagged():
         "oxygen and hydrogen, which drives the whole thing.")
 
 
+def test_a_longer_word_is_not_the_hard_term():
+    """`mole` matched inside `molecules` and reported a plain-English answer as
+    jargon — the measurement inventing the problem it measures."""
+    assert explain.unexplained(
+        "Most molecules just bounce off each other harmlessly.") == []
+    assert explain.readability("molecules bounce")["hard_terms"] == 0
+
+
+def test_a_plural_is_still_the_hard_term():
+    assert "ion" in explain.unexplained("Water pulls the ions apart.")
+
+
 def test_a_glossed_term_is_not_flagged():
     assert explain.unexplained(
         "Oxygen has stronger electronegativity — meaning it pulls electrons "

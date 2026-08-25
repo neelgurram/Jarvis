@@ -33,6 +33,14 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from server import explain                                    # noqa: E402
 
+# A good explanation uses en-dashes and non-breaking hyphens, and a Windows
+# console is cp1252 — so printing the thing being measured killed the run at
+# the last question, after two minutes of work per question.
+try:
+    sys.stdout.reconfigure(errors="replace")
+except Exception:                                             # pragma: no cover
+    pass
+
 PIN = "5858"
 
 # Real questions of the kind that produced the complaint: every one is a
@@ -140,8 +148,12 @@ async def run(port: int, settle: float) -> int:
                 break
 
         results = []
+        # A lesson from a PREVIOUS run of this script can still be narrating
+        # when this one connects, and its tail would be scored as the answer to
+        # question one. Beats are seconds apart, so the first drain is long.
+        await _drain(ws, quiet=9.0)
         for question in QUESTIONS:
-            await _drain(ws)
+            await _drain(ws, quiet=6.0)
             print(f"\n{'=' * 78}\nASK  {question}\n{'=' * 78}", flush=True)
             got = await ask(ws, question, settle)
             results.append(got)

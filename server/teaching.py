@@ -289,7 +289,13 @@ class Teaching:
                 chems.append(name)
         if chems:
             # molecule.request renders several real structures side by side.
-            await self.bus.publish("molecule.request", {"names": chems})
+            # QUIETLY: asked to show a molecule, announcing it is the answer,
+            # but inside a lesson "Here is the molecular structure of water,
+            # sir" lands between the hook and the analogy and breaks the one
+            # thing a lesson depends on — the thread. The narration that
+            # follows introduces it properly.
+            await self.bus.publish("molecule.request",
+                                   {"names": chems, "quiet": True})
 
     # ------------------------------------------------------------------ LLM
 

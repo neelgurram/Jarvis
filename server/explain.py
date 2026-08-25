@@ -544,6 +544,11 @@ _GLOSS = re.compile(
 )
 _GLOSS_WINDOW = 110
 
+# Plurals count, longer words do NOT. Matching `mole` with a trailing `\w*`
+# found it inside `molecules` and reported a plain-English answer as jargon —
+# the measurement inventing the problem it exists to measure.
+_TERM_RES = {t: re.compile(rf"\b{t}(?:s|es)?\b") for t in HARD_TERMS}
+
 
 def unexplained(reply: str, asked: str = "") -> list[str]:
     """Hard terms used in `reply` with no gloss nearby, in order of appearance.
@@ -555,10 +560,10 @@ def unexplained(reply: str, asked: str = "") -> list[str]:
     low = text.lower()
     theirs = str(asked or "").lower()
     missed: list[str] = []
-    for term in HARD_TERMS:
-        if re.search(rf"\b{term}\w*\b", theirs):
+    for term, pattern in _TERM_RES.items():
+        if pattern.search(theirs):
             continue
-        m = re.search(rf"\b{term}\w*\b", low)
+        m = pattern.search(low)
         if not m:
             continue
         window = low[m.end():m.end() + _GLOSS_WINDOW]
@@ -584,7 +589,7 @@ def readability(reply: str) -> dict:
     words = _WORD.findall(text)
     sentences = [s for s in _SENTENCE.split(text) if s.strip()]
     hard = sum(1 for w in words
-               if any(w.lower().startswith(t) for t in HARD_TERMS))
+               if any(p.fullmatch(w.lower()) for p in _TERM_RES.values()))
     n_words = max(1, len(words))
     return {
         "words": len(words),
