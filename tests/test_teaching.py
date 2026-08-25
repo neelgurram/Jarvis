@@ -483,6 +483,52 @@ def test_the_model_is_told_to_speak_in_beats_not_essays():
     assert "MUST NEVER BE EMPTY" in system      # the visual guarantee
 
 
+# ----------------------------------------------------- teaching a hard subject
+# Chemistry gets its own brief. Its working vocabulary reads as elementary to a
+# model — `ion`, `mole` and `polar` feel like plain words from the inside — so
+# "keep it simple" alone produced answers that were correct and unfollowable.
+def test_a_chemistry_lesson_gets_the_chemistry_brief():
+    t, _bus = build()
+    teach(t, topic="why does salt dissolve in water")
+    system = t.router.messages[0]["content"]
+    assert "CHEMISTRY, SPECIFICALLY" in system
+    assert "electronegativity" in system
+
+
+def test_a_lesson_outside_a_profiled_subject_is_taught_as_before():
+    """The briefs are appended, never substituted. A subject with no profile
+    must reach the model with exactly the prompt it always had."""
+    t, _bus = build()
+    teach(t, topic="how a cpu works")
+    assert "CHEMISTRY, SPECIFICALLY" not in t.router.messages[0]["content"]
+
+
+def test_being_told_he_was_not_followed_changes_the_lesson():
+    """Re-running the same lesson at the same level teaches nothing. "simpler"
+    has to reach the prompt or the second attempt is the first one again."""
+    t, _bus = build()
+    asyncio.run(t.on_request("teach.request", {
+        "topic": "how covalent bonding works", "depth": 2, "simpler": True}))
+    system = t.router.messages[0]["content"]
+    assert "did not follow" in system
+    assert "Drop one whole level" in system
+
+
+def test_an_ordinary_lesson_is_not_told_he_was_lost():
+    t, _bus = build()
+    teach(t, topic="how covalent bonding works")
+    assert "did not follow" not in t.router.messages[0]["content"]
+
+
+def test_a_chemistry_lesson_shows_the_real_substances():
+    """The hint map can only offer the generic `molecule` model. A lesson on
+    why salt dissolves in water must show salt and water, not a stock caffeine
+    molecule captioned "chemistry"."""
+    t, bus = build({**LESSON, "visuals": []})
+    teach(t, topic="why does salt dissolve in water")
+    assert set(bus.of("molecule.request")[0]["names"]) == {"salt", "water"}
+
+
 def test_a_junk_reply_does_not_raise_and_still_teaches():
     t, bus = build(payload=None)
     t.router = FakeRouter("I'm sorry, I can't do that.")

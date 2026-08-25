@@ -183,14 +183,14 @@ class Teaching:
             depth = 2
         depth = min(3, max(1, depth))
         try:
-            await self._teach(subject, depth)
+            await self._teach(subject, depth, simpler=bool(data.get("simpler")))
         except Exception:
             log.exception("teach failed for %r", subject)
 
     # ------------------------------------------------------------------ core
 
-    async def _teach(self, subject: str, depth: int) -> None:
-        lesson = await self._lesson(subject, depth)
+    async def _teach(self, subject: str, depth: int, simpler: bool = False) -> None:
+        lesson = await self._lesson(subject, depth, simpler)
 
         # PROJECT FIRST. The visual is up before the talking starts, so the
         # student has the thing in front of them while it is being explained
@@ -258,6 +258,18 @@ class Teaching:
         names = [str(v).strip() for v in (visuals or []) if str(v).strip()] \
             if isinstance(visuals, list) else []
         if not names and subject:
+            # Real substances named in the topic beat the hint map, which can
+            # only offer the generic `molecule` model. A lesson on why salt
+            # dissolves in water should show salt and water, not a stock
+            # caffeine molecule captioned "chemistry".
+            try:
+                from . import explain
+
+                names = explain.species_in(subject)
+            except Exception:
+                log.exception("species lookup failed")
+                names = []
+        if not names and subject:
             hint = self._visual_fallback(subject)
             names = [hint] if hint else [subject]
 
@@ -281,11 +293,34 @@ class Teaching:
 
     # ------------------------------------------------------------------ LLM
 
-    async def _lesson(self, subject: str, depth: int) -> dict:
+    @staticmethod
+    def _brief(subject: str, simpler: bool) -> str:
+        """The lesson prompt for THIS subject.
+
+        The base prompt teaches well in general and still loses people on
+        chemistry, because chemistry's working vocabulary reads as elementary
+        from the inside — `ion`, `mole` and `polar` feel like plain words to a
+        model in a way they are not to a student. server/explain.py holds the
+        subject briefs; they are appended rather than replacing anything, so a
+        subject with no profile is taught exactly as before.
+        """
+        parts = [_SYSTEM]
+        try:
+            from . import explain
+
+            parts.extend(explain.notes(subject))
+            if simpler:
+                parts.append(explain.SIMPLER_NOTE)
+        except Exception:
+            log.exception("could not load the explain brief")
+        return "\n\n".join(parts)
+
+    async def _lesson(self, subject: str, depth: int,
+                      simpler: bool = False) -> dict:
         raw = ""
         if self.router:
             messages = [
-                {"role": "system", "content": _SYSTEM},
+                {"role": "system", "content": self._brief(subject, simpler)},
                 {"role": "user", "content": f"Teach this topic: {subject}"},
             ]
             path = "deep" if depth >= 3 else "fast"

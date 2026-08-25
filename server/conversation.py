@@ -16,7 +16,7 @@ from __future__ import annotations
 import logging
 import re
 
-from . import holo_editor, persona
+from . import explain, holo_editor, persona
 from .event_bus import bus
 from .speech import ReasoningFilter, SentenceChunker
 from .stall import install as _install_stall_filler
@@ -217,6 +217,38 @@ async def on_chat_user(topic: str, data) -> None:
             memory.add_message("user", text, session)
         return
 
+    # "I DON'T GET IT." Not a question — a report that the last answer failed,
+    # and the one thing that must never happen next is the same explanation in
+    # different words. So it re-opens the PREVIOUS topic as a full narrated
+    # whiteboard lesson a level down, with something projected to look at.
+    #
+    # Above the brain deliberately: sent to the model, "simpler" is a vague
+    # remark it will answer politely, and the topic it refers to is two turns
+    # back in a history the fast path does not always carry.
+    if explain.wants_simpler(text):
+        topic = ""
+        if memory:
+            try:
+                topic = explain.last_topic(memory.recent_messages(session, 12))
+            except Exception:
+                log.exception("could not recover the topic to re-explain")
+        if memory:
+            memory.add_message("user", text, session)
+        if topic:
+            await bus.publish("chat.ack", {
+                "text": "My fault, sir. Let me take that from the top.",
+                "speak": True})
+            await bus.publish("ui.open", {"panel": "whiteboard", "context": topic})
+            await bus.publish("teach.request", {"topic": topic, "depth": 2,
+                                                "simpler": True})
+        else:
+            reply = "Tell me which part lost you, sir, and I'll build it up from scratch."
+            if memory:
+                memory.add_message("assistant", reply, session)
+            await bus.publish("chat.reply", {"text": reply, "speak": True,
+                                             "tier": "teach"})
+        return
+
     # Look/theme switch by voice.
     thm = re.search(
         r"\b(?:switch|change|set|go)\s+(?:to\s+)?(?:the\s+)?"
@@ -353,8 +385,16 @@ async def on_chat_user(topic: str, data) -> None:
     # embedded "make/build" must NOT drag the question into the slow simulation
     # pipeline (that made "what materials do I need" take forever).
     if _is_question(text):
+        # ...but a question about a MECHANISM in a subject that regularly loses
+        # people goes to the whiteboard instead, where it can be built up piece
+        # by piece with the thing itself projected beside it. This branch is
+        # where chemistry questions have always landed, so a teaching route
+        # added anywhere further down would never have been reached.
+        if await _teach_if_hard(text, session, intent):
+            return
         await bus.publish("chat.thinking", {"path": intent.path})
-        await _plain_answer(text, session, intent)
+        projected = await _project_for(text)
+        await _plain_answer(text, session, intent, projected=projected)
         return
 
     # Molecular lab (fires BEFORE the hologram-library fallback, since "show me"
@@ -680,16 +720,76 @@ async def on_chat_user(topic: str, data) -> None:
             "chat.ack", {"text": persona.acknowledgment(), "speak": True}
         )
 
+    # SHOW IT BEFORE SAYING IT. A chemistry question that names something real
+    # gets that thing projected now, so it is on screen for the whole answer
+    # rather than arriving after the explanation is over. This is done in code
+    # rather than left to the model choosing to call a tool, because "usually
+    # projects something" is exactly the gap being closed.
+    projected = await _project_for(text)
+
     # NOTHING DETERMINISTIC CLAIMED IT -> the AGENT decides and acts.
     # This is the important line in the file: instead of a plain chat completion
     # that can only talk, the model now gets the full tool catalogue and really
     # drives the engines. Plain completion survives only as the agent's own
     # fallback when no tool-capable tier is reachable.
     if agent is not None:
-        await _run_agent(text, session, intent.path, intent.modules)
+        await _run_agent(text, session, intent.path, intent.modules,
+                         projected=projected)
         return
 
-    await _plain_answer(text, session, intent)
+    await _plain_answer(text, session, intent, projected=projected)
+
+
+async def _teach_if_hard(text: str, session: str, intent) -> bool:
+    """Send a science MECHANISM question to the whiteboard. True if it claimed
+    the turn.
+
+    Deliberately not left to the model to decide. "Why does salt dissolve in
+    water" answers perfectly well as a spoken paragraph, which is exactly the
+    problem — it is correct, it is invisible, and it goes past faster than it
+    can be held. The board makes it a sequence of parts with a structure
+    projected beside it, and that is what was actually asked for.
+
+    A FACT is still answered as a fact (explain.is_concept_question), because a
+    whiteboard lesson on the formula for salt is thirty seconds of ceremony.
+    """
+    try:
+        if not (explain.subject_of(text) and explain.is_concept_question(text)):
+            return False
+    except Exception:
+        log.exception("explain routing failed")
+        return False
+    topic = explain.topic_of(text)
+    await bus.publish("ui.open", {"panel": "whiteboard", "context": topic})
+    await bus.publish("teach.request",
+                      {"topic": topic, "depth": 3 if intent.path == "deep" else 2})
+    if memory:
+        memory.add_message("user", text, session)
+    return True
+
+
+async def _project_for(text: str) -> str:
+    """Put the subject of a science question on screen. Returns what was shown.
+
+    Quiet by design: the projection is scenery for the answer that follows, and
+    a spoken "here is the structure of water, sir" landing on top of the answer
+    to a different question is noise. Failure here is never allowed to cost the
+    turn — no visual is a worse answer, not a broken one.
+    """
+    try:
+        plan = explain.visual_plan(text)
+    except Exception:
+        log.exception("visual plan failed")
+        return ""
+    if not plan:
+        return ""
+    topic, payload, what = plan
+    try:
+        await bus.publish(topic, payload)
+    except Exception:
+        log.exception("could not project %s", what)
+        return ""
+    return what
 
 
 async def _legacy_engines(text: str, session: str, intent) -> bool:
@@ -821,16 +921,21 @@ async def _legacy_teaching(text: str, session: str, intent) -> bool:
         if memory:
             memory.add_message("user", text, session)
         return True
-    return False
+
+    # A statement rather than a question can still be a mechanism worth the
+    # board ("walk me through why metals conduct"). Questions never reach here —
+    # they are claimed further up — so this only catches the rest.
+    return await _teach_if_hard(text, session, intent)
 
 
-async def _plain_answer(text: str, session: str, intent) -> None:
+async def _plain_answer(text: str, session: str, intent,
+                        projected: str = "") -> None:
     """A direct, brief Gemini completion — NO tools. This is the right path for
     a plain question ("what is a transistor"): the full agent loop over 15 tools
     wanders into calculate/rnd and answers "Verified, sir." instead of the
     actual answer. Questions want a straight answer, so they come here."""
     messages = [{"role": "system", "content": persona.SYSTEM_PROMPT}]
-    for note in _context_notes(text, intent):
+    for note in _context_notes(text, intent, projected=projected):
         messages.append({"role": "system", "content": note})
     if memory:
         facts = memory.context_block(session)
@@ -901,9 +1006,27 @@ async def _plain_answer(text: str, session: str, intent) -> None:
     )
 
 
-def _context_notes(text: str, intent=None) -> list[str]:
-    """System notes the brain needs regardless of which path answers."""
+def _context_notes(text: str, intent=None, projected: str = "",
+                   tools: bool = False) -> list[str]:
+    """System notes the brain needs regardless of which path answers.
+
+    `tools` says whether the CALLER can actually act — not whether an agent is
+    configured somewhere. Plain questions go straight to a tool-less completion
+    even on an install that has an agent, and telling that completion to "run
+    the teach tool" only invites it to say it did.
+    """
     notes: list[str] = []
+    # How to TEACH this, when the subject is one that regularly loses people.
+    # This goes first: it governs the shape of the whole answer, and a note
+    # buried under the hologram status reads as an afterthought.
+    try:
+        notes.extend(explain.notes(
+            text, projected=projected,
+            visual_possible=tools and not projected,
+            can_teach=tools,
+        ))
+    except Exception:
+        log.exception("explain notes failed")
     if _holo["object"]:
         notes.append(
             f"A hologram of the {_holo['object'].replace('_', ' ')} is currently "
@@ -918,7 +1041,8 @@ def _context_notes(text: str, intent=None) -> list[str]:
     return notes
 
 
-async def _run_agent(text: str, session: str, path: str, modules=None) -> None:
+async def _run_agent(text: str, session: str, path: str, modules=None,
+                     projected: str = "") -> None:
     """Hand the turn to the tool-using agent and speak whatever it concludes.
 
     When the agent actually ran an engine, that engine has already SPOKEN its own
@@ -927,7 +1051,8 @@ async def _run_agent(text: str, session: str, path: str, modules=None) -> None:
     """
     try:
         outcome = await agent.run(
-            text, session=session, path=path, extra_context=_context_notes(text)
+            text, session=session, path=path,
+            extra_context=_context_notes(text, projected=projected, tools=True),
         )
     except Exception:
         log.exception("agent failed")

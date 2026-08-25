@@ -462,8 +462,12 @@ def wire(bus) -> None:
     register(
         "teach",
         "Give a narrated whiteboard lesson on a topic: key concepts, takeaways "
-        "and a diagram, drawn as it is explained. Use for 'teach me X', 'explain "
-        "how X works' when a visual lesson helps.",
+        "and a diagram, drawn as it is explained, with the subject projected in "
+        "3D beside it. Use for 'teach me X', 'explain how X works', and for any "
+        "science concept question — chemistry especially — where the user needs "
+        "to SEE it broken into parts rather than hear a paragraph. Prefer this "
+        "over answering in prose whenever the question is about how or why "
+        "something works.",
         {
             "type": "object",
             "properties": {

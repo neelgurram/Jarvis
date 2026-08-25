@@ -79,12 +79,21 @@ class MoleculeDisplay:
         names = _names(data)
         if not names:
             return
+        # `quiet` projections are SCENERY for an answer that is about to be
+        # spoken — the structure a chemistry question gets put up beside it.
+        # Announcing those talks over the answer they exist to support, and an
+        # apology for a name that would not resolve is worse still: the turn
+        # simply carries on without a visual.
+        quiet = bool((data or {}).get("quiet")) if isinstance(data, dict) else False
         try:
             scene, shown = self._build_scene(names)
             if not scene["atoms"]:
-                await self._say(f"I couldn't build a structure for that, sir.")
+                if not quiet:
+                    await self._say("I couldn't build a structure for that, sir.")
                 return
             await self.bus.publish("molsim.show", scene)
+            if quiet:
+                return
             if len(shown) == 1:
                 await self._say(f"Here is the molecular structure of {shown[0]}, sir.")
             else:
@@ -93,7 +102,8 @@ class MoleculeDisplay:
                     "force-field optimized geometry.")
         except Exception:
             log.exception("molecule.request failed")
-            await self._say("I ran into a fault building that structure, sir.")
+            if not quiet:
+                await self._say("I ran into a fault building that structure, sir.")
 
     def _build_scene(self, names: list[str]) -> tuple[dict, list[str]]:
         """Merge N molecules into ONE molsim.show payload, offset along x."""

@@ -31,9 +31,14 @@ class _FakeRouter:
         return self.answer, "gemini"
 
 
-def route(text: str, *, holo=None, agent=None, router=None) -> list[tuple[str, dict]]:
+def route(text: str, *, holo=None, agent=None, router=None,
+          memory=None) -> list[tuple[str, dict]]:
     """Send one utterance through the real dispatcher; return everything the bus
-    saw, in order, as [(topic, data)]."""
+    saw, in order, as [(topic, data)].
+
+    `memory` defaults to None — the real store is never touched by a test. Pass
+    a fake for the branches that read history back.
+    """
     seen: list[tuple[str, dict]] = []
 
     async def capture(topic, data):
@@ -43,7 +48,7 @@ def route(text: str, *, holo=None, agent=None, router=None) -> list[tuple[str, d
     prev_holo = dict(conversation._holo)
     prev_agent, prev_router = conversation.agent, conversation.router
     prev_memory = conversation.memory
-    conversation.memory = None  # never touch the real memory store in tests
+    conversation.memory = memory
     conversation.agent = agent
     conversation.router = router or _FakeRouter()
     if holo is not None:
@@ -191,6 +196,118 @@ def test_questions_do_not_summon_holograms():
     """A question ABOUT a thing is not a command to project it."""
     seen = route("why did you project a rocket", router=_FakeRouter())
     assert "hologram.load" not in topics(seen)
+
+
+# --------------------------------------------------- teaching hard subjects
+# "He is good at chemistry but I cannot follow him" is a teaching failure, not
+# a knowledge one, and both halves of the fix live in this chain: the subject
+# gets PROJECTED before the answer is spoken, and a mechanism question gets the
+# whiteboard rather than a paragraph.
+class _FakeMemory:
+    """Just enough memory for the branches under test."""
+
+    def __init__(self, history=()):
+        self.history = [dict(m) for m in history]
+
+    def recent_messages(self, session, n=10):
+        return self.history[-n:]
+
+    def add_message(self, role, text, session="test"):
+        self.history.append({"role": role, "content": text})
+
+    def context_block(self, session):
+        return ""
+
+    def observe(self, *a, **k):
+        pass
+
+
+def route_with_memory(text, memory, **kw):
+    return route(text, memory=memory, **kw)
+
+
+def test_a_chemistry_question_puts_the_thing_on_screen_first():
+    """The visual has to be up while it is being explained, not after — and it
+    has to happen in code, because "the model usually asks for one" is the
+    exact gap being closed."""
+    seen = route("is glucose more soluble than benzene", router=_FakeRouter())
+    shown = first(seen, "molecule.request")
+    assert set(shown["names"]) == {"glucose", "benzene"}
+    assert shown["quiet"] is True, "scenery must not talk over the answer"
+    assert topics(seen).index("molecule.request") < topics(seen).index("chat.reply")
+
+
+def test_the_brain_is_told_how_to_explain_it():
+    r = _FakeRouter()
+    route("is glucose more soluble than benzene", router=r)
+    system = " ".join(m["content"] for m in r.calls[0]["messages"]
+                      if m["role"] == "system")
+    assert "electronegativity" in system, "the jargon list never reached the model"
+    assert "glucose and benzene" in system, "he was not told what is on screen"
+
+
+def test_an_ordinary_question_gets_no_lecture_and_no_molecule():
+    r = _FakeRouter()
+    seen = route("what is a transistor", router=r)
+    assert "molecule.request" not in topics(seen)
+    system = " ".join(m["content"] for m in r.calls[0]["messages"]
+                      if m["role"] == "system")
+    assert "CHEMISTRY, SPECIFICALLY" not in system
+
+
+def test_a_chemistry_mechanism_question_goes_to_the_whiteboard():
+    """Without an agent this is decided here. "Why does X happen" never matched
+    the old teach pattern — it opens with "why" — so it was answered as a
+    spoken paragraph with nothing to look at."""
+    seen = route("why does salt dissolve in water")
+    assert "teach.request" in topics(seen)
+    assert first(seen, "ui.open")["panel"] == "whiteboard"
+
+
+def test_a_chemistry_lookup_is_still_just_answered():
+    """A fact has no parts to lay out. Putting one on a whiteboard is ceremony
+    and costs thirty seconds."""
+    r = _FakeRouter("Sodium chloride, NaCl.")
+    seen = route("what is the formula for salt", router=r)
+    assert "teach.request" not in topics(seen)
+    assert r.calls, "the question never reached the brain"
+
+
+# ----------------------------------------------------------- "I don't get it"
+def test_being_lost_re_teaches_the_previous_topic():
+    mem = _FakeMemory([
+        {"role": "user", "content": "how does covalent bonding work"},
+        {"role": "assistant", "content": "Two atoms share a pair of electrons."},
+    ])
+    seen = route_with_memory("I don't get it", mem)
+    req = first(seen, "teach.request")
+    assert req["topic"] == "how does covalent bonding work"
+    assert req["simpler"] is True, "a re-run at the same level teaches nothing"
+
+
+def test_being_lost_never_reaches_the_brain():
+    """Sent to the model, "simpler" is a vague remark it answers politely — and
+    the topic it refers to is two turns back."""
+    r = _FakeRouter()
+    mem = _FakeMemory([{"role": "user", "content": "why is water polar"}])
+    route_with_memory("that was too complicated", mem, router=r)
+    assert not r.calls
+
+
+def test_with_nothing_to_go_back_to_he_asks():
+    seen = route_with_memory("I don't get it", _FakeMemory())
+    assert "teach.request" not in topics(seen)
+    assert "lost you" in first(seen, "chat.reply")["text"]
+
+
+def test_a_named_topic_is_a_question_not_a_cry_for_help():
+    """"I don't understand covalent bonds" must teach COVALENT BONDS, not
+    whatever was being discussed before it."""
+    mem = _FakeMemory([{"role": "user", "content": "how do rockets work"}])
+    seen = route_with_memory("I don't understand covalent bonds", mem)
+    req = first(seen, "teach.request")
+    assert "covalent" in req["topic"]
+    assert "rocket" not in req["topic"]
 
 
 # ------------------------------------------------------------ housekeeping
