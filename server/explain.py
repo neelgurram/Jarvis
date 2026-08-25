@@ -45,22 +45,32 @@ import re
 #
 # The words are chosen to fire on the TOPIC, not on a passing mention: "salt"
 # alone is cooking, "ionic" is not.
-_CHEM_WORDS = (
-    r"chemistr|chemical|molecul|\batoms?\b|\batomic\b|\bion\b|\bions\b|ionic|"
-    r"covalent|\bbonds?\b|bonding|\bmole\b|\bmoles\b|molar|stoichiom|"
-    r"electron|proton|neutron|nucleus|orbital|valence|isotope|"
-    r"periodic table|element\b|compound\b|\breactions?\b|reagent|catalys|"
-    r"oxidation|oxidi[sz]|reduction|redox|\bacid\b|\bacids\b|\bbase\b|alkali|"
-    r"\bp ?h\b|buffer|titrat|solubl|solubilit|solute|solvent|dissolv|"
-    r"electronegativ|polarity|\bpolar\b|nonpolar|enthalp|entrop|"
-    r"exotherm|endotherm|equilibrium|\bgas law|avogadro|concentration|"
-    r"molarity|precipitat|crystal|hydrocarbon|organic chem|functional group|"
-    r"\balkane|\balkene|\balkyne|benzene|isomer|chiral|polymer|monomer|"
-    r"\bh2o\b|\bco2\b|\bnacl\b|\bnh3\b|\bch4\b"
+#
+# STRONG words mean chemistry on their own — nobody says "electronegativity"
+# about anything else.
+_CHEM_STRONG = (
+    r"chemistr|chemical|molecul|\batoms?\b|\batomic\b|\bions?\b|ionic|"
+    r"covalent|\bmoles?\b|\bmolar\b|stoichiom|electron|proton|neutron|"
+    r"nucleus|orbital|valence|isotope|periodic table|reagent|catalys|"
+    r"oxidation|oxidi[sz]|redox|\bacids?\b|alkali|titrat|solubl|solute|"
+    r"solvent|dissolv|electronegativ|nonpolar|enthalp|entrop|exotherm|"
+    r"endotherm|avogadro|molarity|precipitat|hydrocarbon|organic chem|"
+    r"functional group|\balkane|\balkene|\balkyne|benzene|isomer|chiral|"
+    r"monomer|\bh2o\b|\bco2\b|\bnacl\b|\bnh3\b|\bch4\b"
+)
+
+# WEAK words are chemistry ONLY in company. Every one of these is ordinary
+# English on its own — financial bonds, the base of a lamp, their reaction to
+# the news, the element of surprise, a polar bear — and each was capable of
+# turning a normal question into an unwanted chemistry lesson.
+_CHEM_WEAK = (
+    r"\bbonds?\b|\bbonding\b|\bbases?\b|\belements?\b|\bcompounds?\b|"
+    r"\breactions?\b|\breduction\b|\bpolar\b|polarity|\bp ?h\b|\bbuffer\b|"
+    r"equilibrium|concentration|crystal|polymer|\bgas law"
 )
 
 _SUBJECT_PATTERNS: tuple[tuple[str, str], ...] = (
-    ("chemistry", _CHEM_WORDS),
+    ("chemistry", _CHEM_STRONG),
 )
 
 # Words that are only chemistry in the company of an actual substance. "What is
@@ -81,12 +91,22 @@ _CASUAL_NAMES = frozenset({"water", "salt", "table salt"}) | frozenset()
 
 
 def subject_of(text: str) -> str:
-    """Which teaching profile applies, or "" for none."""
+    """Which teaching profile applies, or "" for none.
+
+    Evidence, not a single keyword. One strong word settles it; otherwise a
+    weak word needs corroboration — a second weak word, or a real substance
+    named alongside it. "How do bonds work" is a question about finance until
+    something else in the sentence says otherwise.
+    """
     low = str(text or "").lower()
     for name, pattern in _SUBJECT_PATTERNS:
         if re.search(pattern, low):
             return name
+
     named = species_in(low)
+    weak = len(set(re.findall(_CHEM_WEAK, low)))
+    if weak and (weak > 1 or named):
+        return "chemistry"
     if not named:
         return ""
     if _WEAK_CHEM.search(low):

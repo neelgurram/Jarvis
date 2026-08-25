@@ -35,6 +35,26 @@ def test_ordinary_talk_is_not_chemistry():
         assert explain.subject_of(line) == "", line
 
 
+def test_chemistrys_everyday_homonyms_do_not_fire():
+    """Every one of these is a chemistry word AND an ordinary English word, and
+    each was capable of turning a normal question into a chemistry lesson.
+    They now need corroboration before they count."""
+    for line in ("how do bonds work",
+                 "what is the element of surprise",
+                 "what was their reaction to the news",
+                 "what is the base of this triangle",
+                 "tell me about polar bears",
+                 "how do I improve my concentration"):
+        assert explain.subject_of(line) == "", line
+
+
+def test_the_same_words_do_fire_in_company():
+    """The other half of the rule: corroborated, they are chemistry again."""
+    assert explain.subject_of("what is an ionic bond") == "chemistry"
+    assert explain.subject_of("what element is table salt made of") == "chemistry"
+    assert explain.subject_of("why is water polar") == "chemistry"
+
+
 def test_a_substance_alone_is_not_enough():
     """`water` and `salt` are kitchen words as often as chemistry ones."""
     assert explain.subject_of("add salt to the pasta water") == ""

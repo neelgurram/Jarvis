@@ -61,22 +61,33 @@ VISUAL_TOPICS = ("molsim.show", "molecule.request", "hologram.load",
                  "whiteboard.draw")
 
 
-async def _drain(ws, quiet: float = 2.5) -> None:
-    """Empty the socket before the next question.
+# The bus is never actually silent — telemetry.update lands every few seconds
+# whatever else is happening. A drain that treats ANY frame as activity waits
+# forever, so only the topics an answer is made of count as noise worth
+# waiting out.
+_CONTENT = ("chat.say", "chat.reply", "chat.ack") + VISUAL_TOPICS
+
+
+async def _drain(ws, quiet: float = 6.0, cap: float = 90.0) -> None:
+    """Wait out anything still being said before asking the next question.
 
     A whiteboard lesson keeps talking for a minute, and the first version of
     this script counted the tail of one lesson as the answer to the NEXT
-    question — every result shifted by two, which read as "he answered the
-    wrong thing" rather than "the harness is wrong". Both mistakes look
-    identical in the output, so the drain is not optional.
+    question — every result shifted, which reads as "he answered the wrong
+    thing" rather than "the harness is wrong". Both look identical in the
+    output, so the drain is not optional. The cap is: something that never
+    stops talking must not hang the run either.
     """
-    last = time.time()
-    while time.time() - last < quiet:
+    started = last = time.time()
+    while time.time() - last < quiet and time.time() - started < cap:
         try:
-            await asyncio.wait_for(ws.recv(), timeout=0.5)
-            last = time.time()
+            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=0.5))
         except asyncio.TimeoutError:
-            pass
+            continue
+        except ValueError:
+            continue
+        if msg.get("topic") in _CONTENT:
+            last = time.time()
 
 
 async def ask(ws, text: str, settle: float, quiet: float = 12.0) -> dict:
@@ -151,9 +162,9 @@ async def run(port: int, settle: float) -> int:
         # A lesson from a PREVIOUS run of this script can still be narrating
         # when this one connects, and its tail would be scored as the answer to
         # question one. Beats are seconds apart, so the first drain is long.
-        await _drain(ws, quiet=9.0)
+        await _drain(ws)
         for question in QUESTIONS:
-            await _drain(ws, quiet=6.0)
+            await _drain(ws)
             print(f"\n{'=' * 78}\nASK  {question}\n{'=' * 78}", flush=True)
             got = await ask(ws, question, settle)
             results.append(got)
