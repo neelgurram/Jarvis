@@ -8,6 +8,16 @@ deforms to the genuine amplitude of his voice.
 
 Interruption: `stop()` sets a flag checked per ~46 ms chunk — barge-in halts
 audio in under 50 ms and flushes anything queued.
+
+WHEN "SPEAKING" ENDS. The mic policy is "only the wake word can interrupt him
+while he speaks", so `speaking` has to mean the room is actually not quiet yet —
+not that the last chunk has been handed to a buffer. The player holds about a
+second of audio after write() returns; clearing the flag at that point opened
+the microphone into the tail of his own sentence, which Whisper transcribed and
+the conversation dispatched as a command. "moment. Sir.", "working on it.",
+"the next step." — every one of those was him answering himself, and every one
+cost a model call. So: the flag stays up while anything is queued, and drops
+only once the player reports it has drained.
 """
 from __future__ import annotations
 
@@ -18,10 +28,11 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
+
 log = logging.getLogger("jarvis.voice.speaker")
 
 try:
-    import numpy as np
     from piper import PiperVoice
 
     AVAILABLE = True
@@ -46,17 +57,22 @@ def find_voice(voices_dir: Path, name: str) -> Path | None:
 
 
 class PiperSpeaker:
-    def __init__(self, bus, voices_dir: Path, voice_name: str, output_device: str = "") -> None:
-        if not AVAILABLE:
-            raise RuntimeError(f"piper unavailable: {_import_error}")
-        voice_path = find_voice(voices_dir, voice_name)
-        if voice_path is None:
-            raise RuntimeError(
-                f"Piper voice {voice_name!r} not found in {voices_dir}. "
-                f"Download with: cd {voices_dir} && python -m piper.download_voices {voice_name}"
-            )
+    def __init__(self, bus, voices_dir: Path, voice_name: str, output_device: str = "",
+                 *, voice=None, player_factory=None) -> None:
+        """`voice` and `player_factory` exist so the queue/timing logic can be
+        tested without a 60 MB model and a sound card. Production passes neither."""
+        if voice is None:
+            if not AVAILABLE:
+                raise RuntimeError(f"piper unavailable: {_import_error}")
+            voice_path = find_voice(voices_dir, voice_name)
+            if voice_path is None:
+                raise RuntimeError(
+                    f"Piper voice {voice_name!r} not found in {voices_dir}. "
+                    f"Download with: cd {voices_dir} && python -m piper.download_voices {voice_name}"
+                )
+            voice = PiperVoice.load(str(voice_path))
         self._bus = bus
-        self._voice = PiperVoice.load(str(voice_path))
+        self._voice = voice
         self._samplerate = int(self._voice.config.sample_rate)
         # Speaking pace (Phase 23 naturalness): length_scale = 1/speed.
         self._syn_config = None
@@ -71,9 +87,16 @@ class PiperSpeaker:
         except Exception:
             log.info("SynthesisConfig unavailable — default Piper pacing")
         self._output_device = output_device
+        self._player_factory = player_factory or (
+            lambda: audio_io.Player(self._samplerate, self._output_device))
+        self._player = None
         self._queue: queue.Queue = queue.Queue()
         self._stop_flag = threading.Event()
         self._speaking = threading.Event()
+        # Told every line as it is queued. The pipeline hangs its echo guard
+        # here so nothing he says can come back through the microphone as a
+        # command — whichever of the several speak() callers said it.
+        self.on_speak = None
         self._thread = threading.Thread(
             target=self._worker, name="voice-speaker", daemon=True
         )
@@ -89,12 +112,21 @@ class PiperSpeaker:
         from ..persona import speech_normalize  # avoid import cycle at module load
 
         text = speech_normalize(text)
+        if text and self.on_speak is not None:
+            try:
+                self.on_speak(text)
+            except Exception:
+                log.exception("on_speak hook failed")
         # An EMPTY final utterance is allowed and meaningful: it closes a turn
         # that was streamed sentence by sentence. Every streamed fragment is
         # queued final=False so it does not re-arm the follow-up window
         # mid-reply, which leaves nothing to signal the end — this is that
         # signal. It renders no audio and simply publishes speaking_end.
         if text or final:
+            # Mark busy the moment there is something to say, not when the
+            # worker gets round to it: between "queued" and "dequeued" the mic
+            # would otherwise see a speaker that is idle and about to not be.
+            self._speaking.set()
             self._queue.put((text, final))
 
     def stop(self) -> None:
@@ -105,6 +137,12 @@ class PiperSpeaker:
                 self._queue.get_nowait()
         except queue.Empty:
             pass
+        player = self._player
+        if player is not None:
+            try:
+                player.flush()
+            except Exception:
+                log.exception("player flush failed")
 
     def shutdown(self) -> None:
         self.stop()
@@ -112,7 +150,6 @@ class PiperSpeaker:
 
     # ---------------------------------------------------------------- worker
     def _worker(self) -> None:
-        player = None
         while True:
             item = self._queue.get()
             if item is None:
@@ -123,27 +160,38 @@ class PiperSpeaker:
             self._bus.publish_threadsafe("voice.speaking_start", {"final": final})
             interrupted = False
             try:
-                if player is None:
-                    player = audio_io.Player(self._samplerate, self._output_device)
-                interrupted = self._render_and_play(text, player)
+                if self._player is None:
+                    self._player = self._player_factory()
+                interrupted = self._render_and_play(text, self._player)
             except Exception:
                 log.exception("speaker fault — dropping utterance")
                 try:
-                    if player:
-                        player.close()
+                    if self._player:
+                        self._player.close()
                 except Exception:
                     pass
-                player = None
+                self._player = None
             finally:
-                self._speaking.clear()
+                # Still busy if another line is already waiting: synthesis of
+                # the next sentence overlaps playback of this one, and the mic
+                # must not see a gap between them. Only when nothing else is
+                # queued do we wait for the room to actually go quiet.
+                more = not self._queue.empty()
+                if not more and not interrupted and self._player is not None:
+                    try:
+                        self._player.drain()
+                    except Exception:
+                        log.exception("player drain failed")
+                if not more:
+                    self._speaking.clear()
                 self._bus.publish_threadsafe(
                     "voice.speaking_end", {"interrupted": interrupted, "final": final}
                 )
                 self._bus.publish_threadsafe("voice.level", {"level": 0.0})
-        if player:
-            player.close()
+        if self._player:
+            self._player.close()
 
-    def _render_and_play(self, text: str, player: "audio_io.Player") -> bool:
+    def _render_and_play(self, text: str, player) -> bool:
         """Sentence-streamed synthesis + playback. Returns True if interrupted."""
         last_level = 0.0
         for sentence in _SENTENCE_RE.split(text):

@@ -227,7 +227,8 @@ _REQUEST_RE = re.compile(r"^\s*(can|could|would|will) you\b", re.I)
 # just conversation.
 _PROJECT_VERB_RE = re.compile(
     r"\b(show|pull up|project|display|bring up|put up|load up|render|"
-    r"open|teach me|draw|sketch|give me a look)\b",
+    r"open|teach me|draw|sketch|give me a look|give me|get me|bring me|"
+    r"let me see|i want to see|can i see|i'd like to see)\b",
     re.I,
 )
 

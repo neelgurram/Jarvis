@@ -310,6 +310,115 @@ def test_a_named_topic_is_a_question_not_a_cry_for_help():
     assert "rocket" not in req["topic"]
 
 
+# ------------------------------------------------------ explicit holograms
+# "Pull up a hologram of X" is honoured in code, whether or not an agent is
+# configured. With an agent present the old branch stepped aside and let the
+# model decide whether to call the tool; the model decided not to and said
+# "Projecting a hologram of the Space Shuttle on the display, sir" over an
+# empty stage. These pin the four rungs: library, generated, nearest, honest.
+import json
+
+
+class _StubAgent:
+    """An agent that must NOT be reached for these turns."""
+
+    def __init__(self):
+        self.calls: list[str] = []
+
+    async def run(self, text, session="default", path="fast", extra_context=None):
+        self.calls.append(text)
+        return {"text": "agent spoke", "tier": "agent", "steps": [], "presented": False,
+                "tools": []}
+
+
+_SHUTTLE_SPEC = json.dumps({
+    "name": "Space Shuttle",
+    "parts": [
+        {"name": "Orbiter", "function": "crew cabin and cargo bay", "shape": "box",
+         "size": [10, 3, 3], "pos": [0, 0, 0], "color": "#dddddd"},
+        {"name": "External tank", "function": "fuel for ascent", "shape": "cylinder",
+         "size": [3, 14, 3], "pos": [0, 0, -3], "color": "#c8742a"},
+    ],
+})
+
+
+def test_a_library_object_under_an_alias_loads_even_with_an_agent():
+    a = _StubAgent()
+    seen = route("pull up a hologram of a spaceship", agent=a, router=_FakeRouter())
+    assert first(seen, "hologram.load")["object"] == "rocket"
+    assert not a.calls
+
+
+def test_an_unknown_object_is_built_not_narrated():
+    """The model writes a parts spec, the renderer draws it. Whatever the
+    agent would have said, nothing here comes from a model claiming to have
+    projected something."""
+    a = _StubAgent()
+    seen = route("pull up a hologram of a space shuttle", agent=a,
+                 router=_FakeRouter(_SHUTTLE_SPEC))
+    assert "design.model" in topics(seen), topics(seen)
+    reply = first(seen, "chat.reply")["text"]
+    assert "Space Shuttle" in reply and "sketch" in reply
+    assert not a.calls
+
+
+def test_when_generation_fails_the_nearest_model_stands_in_and_says_so():
+    a = _StubAgent()
+    seen = route("pull up a hologram of a space shuttle", agent=a,
+                 router=_FakeRouter("I am afraid I cannot produce that."))
+    assert first(seen, "hologram.load")["object"] == "rocket"
+    reply = first(seen, "chat.reply")["text"]
+    assert "couldn't build" in reply and "rocket" in reply
+    assert not a.calls
+
+
+def test_with_nothing_close_he_says_what_he_does_have():
+    seen = route("pull up a hologram of a saxophone", agent=_StubAgent(),
+                 router=_FakeRouter("no"))
+    assert "hologram.load" not in topics(seen)
+    reply = first(seen, "chat.reply")["text"]
+    assert reply.startswith("I wasn't able") and "rocket" in reply
+
+
+def test_give_me_counts_as_asking_to_see_it():
+    seen = route("give me a hologram of a rocket", router=_FakeRouter())
+    assert first(seen, "hologram.load")["object"] == "rocket"
+
+
+# ------------------------------------------------ the tool-less path is honest
+def test_a_plain_answer_that_claims_to_project_is_corrected_sentence_by_sentence():
+    """Questions go to a completion with NO tools. Told "you have screens, use
+    them" by the persona, Groq wrote "Projecting a hologram of the Space
+    Shuttle on the display, sir" — and because this path streams, the lie was
+    spoken before the answer was finished, with nothing to scrub it. Each
+    sentence is now judged on its way out."""
+    r = _FakeRouter("Projecting a hologram of the Space Shuttle on the display, sir. "
+                    "The orbiter is thirty-seven metres long.")
+    seen = route("how big is the space shuttle", router=r)
+    said = [d["text"] for t, d in seen if t == "chat.say"]
+    assert not any("Projecting" in s for s in said), said
+    assert said[0].startswith("I can't put that on the display")
+    assert "thirty-seven metres" in " ".join(said), "the true part must survive"
+
+
+def test_a_plain_answer_is_told_it_has_no_tools():
+    r = _FakeRouter("Just words.")
+    route("how big is the space shuttle", router=r)
+    system = " ".join(m["content"] for m in r.calls[0]["messages"]
+                      if m["role"] == "system")
+    assert "NO tools" in system
+
+
+def test_a_true_reference_to_something_projected_is_not_scrubbed():
+    """When the structure really is on screen, "look at the display" is the
+    truth. The judge must only fire when nothing was put up."""
+    r = _FakeRouter("Look at the two structures on the display, sir. "
+                    "Glucose dissolves far more readily.")
+    seen = route("is glucose more soluble than benzene", router=r)
+    said = [d["text"] for t, d in seen if t == "chat.say"]
+    assert any("on the display" in s for s in said), said
+
+
 # ------------------------------------------------------------ housekeeping
 def test_empty_input_does_nothing():
     assert route("") == []

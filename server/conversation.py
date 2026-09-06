@@ -17,6 +17,7 @@ import logging
 import re
 
 from . import explain, holo_editor, persona
+from .agent import claims_action
 from .event_bus import bus
 from .speech import ReasoningFilter, SentenceChunker
 from .stall import install as _install_stall_filler
@@ -29,6 +30,20 @@ log = logging.getLogger("jarvis.conversation")
 # answer has not started within half a second, a short holding line goes out
 # first; anything he actually says cancels it, so fast turns stay silent.
 _install_stall_filler(bus)
+
+# For the tool-less answer path. It cannot project, open or run anything, and
+# the persona's "use your screens" was written for the path that can.
+_NO_TOOLS_NOTE = (
+    "On this turn you have NO tools: you cannot project, open, draw, run or "
+    "simulate anything. Answer in words. Never say you are showing, projecting, "
+    "loading or pulling something up, and never describe a model as if it were "
+    "on the display. If the request needs an action, say so in one line and "
+    "tell the user to ask for it as a command."
+)
+_NO_HANDS_LINE = (
+    "I can't put that on the display from here, sir. Say \"pull up a hologram "
+    "of it\" and I'll project it properly."
+)
 
 # Wired in wiring.startup() to avoid circular imports.
 memory = None
@@ -489,60 +504,35 @@ async def on_chat_user(topic: str, data) -> None:
                 memory.add_message("user", text, session)
             return
 
-    # Honest hologram fallback: a specific object was requested but isn't in
-    # the library — say so plainly, never promise a projection we can't render.
-    # The AGENT gets first refusal though: this branch used to answer "I don't
-    # have a caffeine schematic" while listing "a caffeine molecule" as
-    # available, because the hard-coded species table is far narrower than what
-    # molsim can actually resolve through PubChem. The agent calls show_molecule
-    # and finds out for real instead of guessing from a list.
-    if (
-        agent is None
-        and "hologram" in intent.modules
-        and intent.hologram_object is None
-    ):
-        t_low = text.lower()
-        m = re.search(
-            r"(?:hologram|projection|schematic|3d model)s? of (?:the |an? )?"
-            r"([a-z0-9][a-z0-9 \-]{1,40})",
-            t_low,
-        ) or re.search(
-            r"(?:show me|pull up|project) (?:the |an? |some )?"
-            r"(?!hologram|projection)([a-z0-9][a-z0-9 \-]{1,40})",
-            t_low,
-        )
-        if m:
-            wanted = m.group(1).strip().rstrip(".?!")
-            # Not in the hand-built library — BUILD it rather than refuse.
-            try:
-                from .holo_gen import project
-
-                spec = await project(wanted, router)
-            except Exception:
-                log.exception("hologram generation failed")
-                spec = None
-            if spec:
-                reply = f"Projecting {spec.get('name', wanted)}, sir."
-                if memory:
-                    memory.add_message("user", text, session)
-                    memory.add_message("assistant", reply, session)
-                await bus.publish(
-                    "chat.reply", {"text": reply, "speak": True, "tier": "hologram"}
-                )
-                return
-            reply = (
-                f"I wasn't able to build a {wanted} just now, sir. "
-                "I can project the Iron Man suit, a PC, graphics card, "
-                "processor, engine, rocket, the solar system, a heart, brain, "
-                "DNA, a caffeine molecule, an atom, a drone, the arc reactor, "
-                "or a turbofan."
-            )
-            if memory:
-                memory.add_message("user", text, session)
-                memory.add_message("assistant", reply, session)
-            await bus.publish(
-                "chat.reply", {"text": reply, "speak": True, "tier": "system"}
-            )
+    # AN EXPLICIT HOLOGRAM REQUEST IS PROJECTED HERE, DETERMINISTICALLY. "Pull
+    # up a hologram of a space shuttle" is not a judgement call, and it used to
+    # be one: with an agent configured this branch stepped aside and the model
+    # decided whether to call the tool. On the night this changed it decided
+    # not to, and said "Projecting a hologram of the Space Shuttle on the
+    # display, sir" over an empty stage. So the request is honoured in code —
+    # library model, else a generated one, else the nearest thing we have,
+    # else an honest "I can't" — and the model is never asked.
+    #
+    # Real chemicals still go to molsim above; this branch is what is left.
+    # A teaching request ("teach me how a rocket works") is not a bare
+    # projection and keeps its compound flow further down.
+    bare_projection = ("hologram" in intent.modules
+                       and not {"tutor", "whiteboard"} & set(intent.modules))
+    if bare_projection and intent.hologram_object:
+        # Library model named outright. Load it and SAY so — the agent has
+        # nothing to add to "pull up a rocket" except a model call and the
+        # opportunity to describe a projection differently from the one made.
+        await bus.publish("hologram.load",
+                          {"object": intent.hologram_object, "source": "voice"})
+        reply = f"Projecting the {intent.hologram_object.replace('_', ' ')}, sir."
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": "hologram"})
+        return
+    if bare_projection:
+        wanted = _hologram_target(text)
+        if wanted and await _project_hologram(wanted, text, session):
             return
 
     await bus.publish("chat.thinking", {"path": intent.path})
@@ -738,6 +728,107 @@ async def on_chat_user(topic: str, data) -> None:
         return
 
     await _plain_answer(text, session, intent, projected=projected)
+
+
+def _hologram_target(text: str) -> str:
+    """The thing to project, from an explicit request. "" if none is named."""
+    t_low = text.lower()
+    m = re.search(
+        r"(?:hologram|projection|schematic|3d model|model)s? of (?:the |an? |some )?"
+        r"([a-z0-9][a-z0-9 \-]{1,40})",
+        t_low,
+    ) or re.search(
+        r"(?:show me|pull up|project|bring up|give me|get me|let me see) "
+        r"(?:the |an? |some )?(?!hologram|projection|3d)([a-z0-9][a-z0-9 \-]{1,40})",
+        t_low,
+    )
+    if not m:
+        return ""
+    wanted = m.group(1).strip().rstrip(".?!").strip()
+    # "a space shuttle please" / "a rocket on the display" — trim the trailer.
+    wanted = re.split(r"\b(?:please|on (?:the|my) (?:display|screen|stage)|"
+                      r"for me|right now|now)\b", wanted)[0].strip()
+    return wanted
+
+
+# When neither the library nor the generator can produce the thing asked for,
+# the closest model we DO have beats an apology. Said plainly as a stand-in,
+# never passed off as the real article.
+_NEAREST_MODEL: tuple[tuple[str, str], ...] = (
+    ("shuttle", "rocket"), ("spacecraft", "rocket"), ("space station", "rocket"),
+    ("satellite", "rocket"), ("probe", "rocket"), ("lander", "rocket"),
+    ("airplane", "turbine"), ("aeroplane", "turbine"), ("plane", "turbine"),
+    ("jet", "turbine"), ("aircraft", "turbine"),
+    ("helicopter", "drone"), ("chopper", "drone"),
+    ("car", "engine"), ("truck", "engine"), ("motorbike", "engine"),
+    ("motorcycle", "engine"), ("generator", "engine"),
+    ("laptop", "pc"), ("server", "pc"), ("console", "pc"), ("phone", "cpu"),
+    ("chip", "cpu"), ("circuit", "cpu"),
+    ("planet", "solar_system"), ("earth", "solar_system"), ("moon", "solar_system"),
+    ("sun", "solar_system"), ("mars", "solar_system"), ("galaxy", "solar_system"),
+    ("cell", "dna"), ("gene", "dna"), ("virus", "molecule"), ("protein", "molecule"),
+    ("lung", "heart"), ("kidney", "heart"), ("organ", "heart"),
+    ("nerve", "brain"), ("skull", "brain"),
+    ("reactor", "arc_reactor"), ("power plant", "arc_reactor"),
+)
+
+
+def _nearest_model(wanted: str) -> str | None:
+    # Whole words only. A suffix match made "saxophone" the nearest thing to a
+    # "phone" and projected a CPU for it.
+    low = f" {wanted.lower()} "
+    for needle, model in _NEAREST_MODEL:
+        if f" {needle} " in low:
+            return model
+    return None
+
+
+async def _project_hologram(wanted: str, text: str, session: str) -> bool:
+    """Put `wanted` on the stage by whatever means exist. True if the turn is
+    answered — including by an honest refusal, which is still an answer."""
+    from .intent import OBJECT_LIBRARY, resolve_library_object
+
+    async def _answer(reply: str, tier: str = "hologram") -> None:
+        if memory:
+            memory.add_message("user", text, session)
+            memory.add_message("assistant", reply, session)
+        await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": tier})
+
+    # 1. The hand-built library, under any of its aliases.
+    rid = resolve_library_object(wanted)
+    if rid:
+        await bus.publish("hologram.load", {"object": rid, "source": "voice"})
+        await _answer(f"Projecting the {rid.replace('_', ' ')}, sir.")
+        return True
+
+    # 2. Build one. The renderer takes an arbitrary parts spec; a model writes
+    #    the spec. Slow (a deep-path call) but real, and honestly labelled.
+    await bus.publish("chat.ack", {"text": "Building that now, sir.", "speak": True})
+    spec = None
+    try:
+        from .holo_gen import project
+
+        spec = await project(wanted, router)
+    except Exception:
+        log.exception("hologram generation failed for %r", wanted)
+    if spec:
+        await _answer(f"Projecting {spec.get('name', wanted)}, sir — built from "
+                      "primitives, so treat the proportions as a sketch.")
+        return True
+
+    # 3. The nearest model we do have, named as a stand-in.
+    near = _nearest_model(wanted)
+    if near and near in OBJECT_LIBRARY:
+        await bus.publish("hologram.load", {"object": near, "source": "voice"})
+        await _answer(f"I couldn't build a {wanted} just now, sir. Projecting the "
+                      f"{near.replace('_', ' ')} as the nearest thing I have.")
+        return True
+
+    # 4. Honest refusal, with what IS available.
+    have = ", ".join(sorted(k.replace("_", " ") for k in OBJECT_LIBRARY))
+    await _answer(f"I wasn't able to build a {wanted} just now, sir. "
+                  f"I can project any of: {have}.", tier="system")
+    return True
 
 
 async def _teach_if_hard(text: str, session: str, intent) -> bool:
@@ -937,6 +1028,11 @@ async def _plain_answer(text: str, session: str, intent,
     messages = [{"role": "system", "content": persona.SYSTEM_PROMPT}]
     for note in _context_notes(text, intent, projected=projected):
         messages.append({"role": "system", "content": note})
+    # The persona says "you have screens, use them" — true for the agent, not
+    # here. This path has no tools, so the only thing that instruction can
+    # produce is a model narrating a projection that never happens. Told
+    # plainly, it mostly stops; what slips through is caught below.
+    messages.append({"role": "system", "content": _NO_TOOLS_NOTE})
     if memory:
         facts = memory.context_block(session)
         if facts:
@@ -955,9 +1051,26 @@ async def _plain_answer(text: str, session: str, intent,
     said: list[str] = []
     tier = "offline"
     path = getattr(intent, "path", "fast")
+    # Something IS on screen when `projected` is set, so "look at the red
+    # atom on the display" is the truth and must not be scrubbed.
+    acted = bool(projected)
+    lied = False
 
     async def _emit(sentences):
+        nonlocal lied
         for sentence in sentences:
+            # Sentence-level honesty. The agent scrubs a whole answer at the
+            # end; here the first sentence is already being spoken while the
+            # last is still being written, so each one is judged on its way
+            # out. "Projecting a hologram of the Space Shuttle on the display,
+            # sir" reached the speakers over an empty stage through this gap.
+            if not acted and claims_action(sentence):
+                log.warning("plain answer claimed an action it cannot take: %r",
+                            sentence[:120])
+                if lied or said:
+                    continue            # drop; the honest line has been said
+                lied = True
+                sentence = _NO_HANDS_LINE
             said.append(sentence)
             await bus.publish("chat.say", {"text": sentence, "tier": tier})
 

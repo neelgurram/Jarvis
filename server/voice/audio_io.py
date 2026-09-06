@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import queue
+import time
 
 log = logging.getLogger("jarvis.voice.audio")
 
@@ -252,6 +253,39 @@ class Player:
             if not arr.size:
                 return
         self._q.put(arr)              # blocks when full — that is the pacing
+
+    def pending(self) -> bool:
+        """Is there audio written but not yet handed to the hardware?"""
+        return not self._q.empty() or self._residue.size > 0
+
+    def drain(self, timeout: float = 4.0) -> None:
+        """Block until everything written has actually come out of the speaker.
+
+        write() returns when a chunk is QUEUED, and the queue holds ~1.1 s of
+        audio, then the device adds its own latency on top. So "I have written
+        the last chunk" and "the room is quiet" are more than a second apart —
+        and the microphone opened in that second, heard the end of his own
+        sentence, and sent it back as a command. Every "moment. Sir." and
+        "working on it." in the transcript log came from this gap.
+        """
+        end = time.monotonic() + timeout
+        while self.pending() and time.monotonic() < end:
+            time.sleep(0.01)
+        try:
+            latency = float(getattr(self._stream, "latency", 0.0) or 0.0)
+        except Exception:
+            latency = 0.0
+        time.sleep(min(0.6, latency + 0.05))
+
+    def flush(self) -> None:
+        """Barge-in: throw away everything queued so the cut is immediate,
+        not a second later when the buffer happens to run dry."""
+        try:
+            while True:
+                self._q.get_nowait()
+        except queue.Empty:
+            pass
+        self._residue = self._np.zeros(0, dtype=self._np.int16)
 
     def close(self) -> None:
         try:

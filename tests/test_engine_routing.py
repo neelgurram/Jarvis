@@ -74,7 +74,6 @@ def test_engine_requests_reach_the_agent(engines, text):
     "create me a 3d model of a web shooter",
     "design a web shooter",
     "make me a web shooter model i can print",
-    "show me a hologram of a web shooter",
 ])
 def test_a_web_shooter_MODEL_request_is_not_hijacked_into_a_silk_lecture(engines, text):
     """"web shooter" was hardcoded into a keyword list that force-routed to the
@@ -87,6 +86,20 @@ def test_a_web_shooter_MODEL_request_is_not_hijacked_into_a_silk_lecture(engines
         f"{text!r} was force-fed to the material synthesiser: {topics(seen)}"
     )
     assert a.calls, "the agent never got to choose the right tool"
+
+
+def test_an_explicit_hologram_request_is_not_hijacked_and_not_left_to_the_agent(engines):
+    """Same bug, different resolution. The silk lecture must still not fire —
+    but "show me a hologram of X" is no longer the agent's to decide either.
+    It stepped aside once and the model announced a projection over an empty
+    stage; now the request is honoured in code, and an honest refusal with the
+    real library is the worst case."""
+    a = _FakeAgent()
+    seen = route("show me a hologram of a web shooter", agent=a, router=_FakeRouter())
+    assert "simulate.request" not in topics(seen)
+    assert not a.calls, "a plain hologram request must not be a judgement call"
+    reply = first(seen, "chat.reply")["text"]
+    assert "web shooter" in reply and reply.startswith("I wasn't able")
 
 
 def test_actually_asking_to_MAKE_web_fluid_still_reaches_an_engine(engines):

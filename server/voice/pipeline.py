@@ -28,6 +28,10 @@ _GARBAGE = {
     "bye.", "thanks.",
     # The wake phrase itself often rides into the capture — it isn't a question.
     "hey jarvis.", "hey jarvis", "jarvis.", "jarvis", "hey jarvis?",
+    # The last word of his own sentence, when the mic catches only that. A
+    # one-word transcript is exempt from the echo guard on purpose, so this
+    # one is named here instead.
+    "sir", "sir.", "sir?",
 }
 
 # Lecture capture chunk: ~20 s at 16 kHz. Whisper is markedly more accurate with
@@ -91,6 +95,13 @@ class VoicePipeline:
         self._last_activity = time.monotonic()
         self._last_lock_prompt = 0.0
         self._speaker_lock = threading.Lock()
+        # Everything he says, for the last half minute, so a transcript that
+        # turns out to be his own line is recognised and dropped rather than
+        # dispatched as a command. See echo.py for the night that made this
+        # necessary.
+        from .echo import EchoGuard
+
+        self._echo = EchoGuard()
         self.mode = {"stt": "browser", "tts": "browser", "wake": False, "reason": ""}
 
     # ------------------------------------------------------------------ start
@@ -276,6 +287,10 @@ class VoicePipeline:
                     self._speaker = speaker_mod.PiperSpeaker(
                         self._bus, s.voices_dir, s.piper_voice, s.audio_output_device
                     )
+                    # Every line he says is noted before it is spoken, whoever
+                    # asked for it — replies, fillers, the lock prompt, all of
+                    # them — so the echo guard never has a blind spot.
+                    self._speaker.on_speak = self._echo.note
                 except Exception:
                     log.exception("speaker construction failed")
                     self._tts_ok = False
@@ -611,6 +626,20 @@ class VoicePipeline:
         self._state = "idle"
 
         cleaned = text.strip()
+
+        # HIS OWN VOICE, first. Whatever the timing policy let through, a
+        # transcript that opens with words he just said has those words
+        # removed, and one that is nothing else is not a command — it is the
+        # microphone hearing the speakers. Dispatching it cost a model call
+        # per echo and, eleven echoes later, the day's free quota.
+        heard = self._echo.strip(cleaned)
+        if heard != cleaned:
+            if not heard.strip():
+                log.info("dropped echo of his own line: %r", cleaned)
+                return
+            log.info("echo removed: %r -> %r", cleaned, heard)
+            cleaned = heard.strip()
+
         if len(cleaned) < 2 or cleaned.lower() in _GARBAGE:
             log.info("dropped garbage transcript: %r", cleaned)
             # Pause-style usage: "Hey Jarvis" [pause] "question..." — the wake

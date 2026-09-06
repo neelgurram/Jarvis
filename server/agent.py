@@ -119,11 +119,20 @@ _NO_HANDS_REPLY = (
 )
 
 
+def claims_action(text: str) -> bool:
+    """Does this sentence say JARVIS did, is doing, or will do something on
+    screen? Public because the tool-less answer path needs the same judge: a
+    completion with no tools that says "projecting the shuttle now" is lying
+    exactly as much as an agent that skipped the call."""
+    return bool(text) and bool(
+        _FAKE_ACTION_RE.search(str(text).translate(_SMART_QUOTES)))
+
+
 def _scrub_false_claims(answer: str, acted: bool) -> str:
     """Replace an answer that claims work we never performed."""
     if acted or not answer:
         return answer
-    if not _FAKE_ACTION_RE.search(answer.translate(_SMART_QUOTES)):
+    if not claims_action(answer):
         return answer
     log.warning("agent: suppressed a fabricated action claim: %r", answer[:120])
     return _NO_HANDS_REPLY
