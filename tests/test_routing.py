@@ -53,10 +53,15 @@ def route(text: str, *, holo=None, agent=None, router=None,
     conversation.router = router or _FakeRouter()
     if holo is not None:
         conversation._holo.update(holo)
+    async def _turn():
+        await conversation.on_chat_user("chat.user", {"text": text, "session": "test"})
+        # A generated hologram is built in the background so the turn can
+        # answer at once. The test wants the whole story, and asyncio.run
+        # would otherwise cancel the build with the loop.
+        await conversation.settle()
+
     try:
-        asyncio.run(
-            conversation.on_chat_user("chat.user", {"text": text, "session": "test"})
-        )
+        asyncio.run(_turn())
     finally:
         unsub()
         conversation._holo.clear()
@@ -349,35 +354,85 @@ def test_a_library_object_under_an_alias_loads_even_with_an_agent():
     assert not a.calls
 
 
-def test_an_unknown_object_is_built_not_narrated():
-    """The model writes a parts spec, the renderer draws it. Whatever the
-    agent would have said, nothing here comes from a model claiming to have
-    projected something."""
+def _replies(seen):
+    return [d["text"] for t, d in seen if t == "chat.reply"]
+
+
+def test_an_unknown_object_gets_a_stand_in_at_once_and_the_real_thing_after():
+    """Generating a model is a model call — 16 s on a good day, two minutes on
+    a bad one — and "building that now" followed by silence reads as a crash.
+    So the nearest library model goes up in the same turn, the build runs in
+    the background, and the generated one replaces it. Nothing here is a model
+    CLAIMING to have projected something; the renderer did."""
     a = _StubAgent()
     seen = route("pull up a hologram of a space shuttle", agent=a,
                  router=_FakeRouter(_SHUTTLE_SPEC))
-    assert "design.model" in topics(seen), topics(seen)
-    reply = first(seen, "chat.reply")["text"]
-    assert "Space Shuttle" in reply and "sketch" in reply
+    order = topics(seen)
+    assert first(seen, "hologram.load")["object"] == "rocket"
+    assert order.index("hologram.load") < order.index("design.model"), order
+    now, later = _replies(seen)[:2]
+    assert "rocket" in now and "while I build" in now
+    assert "Space Shuttle" in later and "sketch" in later
     assert not a.calls
 
 
-def test_when_generation_fails_the_nearest_model_stands_in_and_says_so():
+def test_when_generation_fails_the_stand_in_stays_and_he_says_so():
     a = _StubAgent()
     seen = route("pull up a hologram of a space shuttle", agent=a,
                  router=_FakeRouter("I am afraid I cannot produce that."))
     assert first(seen, "hologram.load")["object"] == "rocket"
-    reply = first(seen, "chat.reply")["text"]
-    assert "couldn't build" in reply and "rocket" in reply
+    assert "design.model" not in topics(seen)
+    later = _replies(seen)[-1]
+    assert "couldn't build" in later and "rocket stays up" in later
     assert not a.calls
 
 
-def test_with_nothing_close_he_says_what_he_does_have():
+def test_with_nothing_close_he_builds_and_then_says_what_he_does_have():
     seen = route("pull up a hologram of a saxophone", agent=_StubAgent(),
                  router=_FakeRouter("no"))
     assert "hologram.load" not in topics(seen)
-    reply = first(seen, "chat.reply")["text"]
-    assert reply.startswith("I wasn't able") and "rocket" in reply
+    now, later = _replies(seen)[:2]
+    assert now.startswith("Building a saxophone")
+    assert later.startswith("I wasn't able") and "rocket" in later
+
+
+def test_asking_again_mid_build_does_not_start_a_second_build():
+    """One build per object. The second request is acknowledged, not
+    duplicated — a second 16-second model call for the same thing is waste,
+    and two specs racing for the same stage is worse."""
+    import asyncio
+
+    calls = []
+
+    class _SlowRouter(_FakeRouter):
+        async def generate(self, messages, path="fast"):
+            calls.append(path)
+            await asyncio.sleep(0.05)
+            return _SHUTTLE_SPEC, "gemini"
+
+    seen: list = []
+
+    async def capture(topic, data):
+        seen.append((topic, data if isinstance(data, dict) else {}))
+
+    unsub = bus.subscribe("*", capture)
+    prev = conversation.memory, conversation.agent, conversation.router
+    conversation.memory, conversation.agent, conversation.router = None, None, _SlowRouter()
+
+    async def _twice():
+        msg = {"text": "pull up a hologram of a space shuttle", "session": "test"}
+        await conversation.on_chat_user("chat.user", msg)
+        await conversation.on_chat_user("chat.user", msg)
+        await conversation.settle()
+
+    try:
+        asyncio.run(_twice())
+    finally:
+        unsub()
+        conversation.memory, conversation.agent, conversation.router = prev
+    assert calls == ["fast"], calls
+    assert any("Still building" in r for r in _replies(seen))
+    assert topics(seen).count("design.model") == 1
 
 
 def test_give_me_counts_as_asking_to_see_it():

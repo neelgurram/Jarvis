@@ -783,14 +783,45 @@ def _nearest_model(wanted: str) -> str | None:
     return None
 
 
+# Generated holograms in flight, by object name. One build per object at a
+# time; asking again while it runs gets "still building", not a second call.
+_builds: dict[str, "asyncio.Task"] = {}
+
+# How long a generated model gets before the stand-in is declared the answer.
+# Measured: 16 s on a good call, 117 s across two 503s on a bad night.
+BUILD_TIMEOUT_S = 90.0
+
+
+async def settle() -> None:
+    """Wait for every background build. Tests and shutdown call this so a task
+    is never silently cancelled with the loop."""
+    import asyncio
+
+    pending = [t for t in _builds.values() if not t.done()]
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
 async def _project_hologram(wanted: str, text: str, session: str) -> bool:
     """Put `wanted` on the stage by whatever means exist. True if the turn is
-    answered — including by an honest refusal, which is still an answer."""
+    answered — including by an honest refusal, which is still an answer.
+
+    THE STAGE IS NEVER LEFT EMPTY WHILE HE WORKS. Generating a model is a model
+    call that can take a quarter of a minute on a good day and two minutes on a
+    bad one, and "Building that now, sir" followed by silence is
+    indistinguishable from a crash. So the nearest thing we already have goes
+    up in the same second the request lands, the build runs in the background,
+    and the real thing replaces the stand-in when it arrives — or he says it
+    did not.
+    """
+    import asyncio
+
     from .intent import OBJECT_LIBRARY, resolve_library_object
 
-    async def _answer(reply: str, tier: str = "hologram") -> None:
+    async def _answer(reply: str, tier: str = "hologram", user: bool = True) -> None:
         if memory:
-            memory.add_message("user", text, session)
+            if user:
+                memory.add_message("user", text, session)
             memory.add_message("assistant", reply, session)
         await bus.publish("chat.reply", {"text": reply, "speak": True, "tier": tier})
 
@@ -801,33 +832,48 @@ async def _project_hologram(wanted: str, text: str, session: str) -> bool:
         await _answer(f"Projecting the {rid.replace('_', ' ')}, sir.")
         return True
 
-    # 2. Build one. The renderer takes an arbitrary parts spec; a model writes
-    #    the spec. Slow (a deep-path call) but real, and honestly labelled.
-    await bus.publish("chat.ack", {"text": "Building that now, sir.", "speak": True})
-    spec = None
-    try:
-        from .holo_gen import project
-
-        spec = await project(wanted, router)
-    except Exception:
-        log.exception("hologram generation failed for %r", wanted)
-    if spec:
-        await _answer(f"Projecting {spec.get('name', wanted)}, sir — built from "
-                      "primitives, so treat the proportions as a sketch.")
+    key = wanted.lower()
+    if key in _builds and not _builds[key].done():
+        await _answer(f"Still building the {wanted}, sir.")
         return True
 
-    # 3. The nearest model we do have, named as a stand-in.
+    # 2. Stand-in NOW, if there is one, so there is something to look at.
     near = _nearest_model(wanted)
-    if near and near in OBJECT_LIBRARY:
+    near = near if near in OBJECT_LIBRARY else None
+    if near:
         await bus.publish("hologram.load", {"object": near, "source": "voice"})
-        await _answer(f"I couldn't build a {wanted} just now, sir. Projecting the "
-                      f"{near.replace('_', ' ')} as the nearest thing I have.")
-        return True
+        await _answer(f"Projecting the {near.replace('_', ' ')} while I build a "
+                      f"proper {wanted}, sir.")
+    else:
+        await _answer(f"Building a {wanted} now, sir — give me a moment.")
 
-    # 4. Honest refusal, with what IS available.
-    have = ", ".join(sorted(k.replace("_", " ") for k in OBJECT_LIBRARY))
-    await _answer(f"I wasn't able to build a {wanted} just now, sir. "
-                  f"I can project any of: {have}.", tier="system")
+    # 3. Build the real one in the background. holo_gen.project publishes the
+    #    model itself (ui.open + design.model); this only reports the outcome.
+    async def _build() -> None:
+        spec = None
+        try:
+            from .holo_gen import project
+
+            spec = await asyncio.wait_for(project(wanted, router), BUILD_TIMEOUT_S)
+        except asyncio.TimeoutError:
+            log.warning("hologram build of %r timed out after %.0fs", wanted, BUILD_TIMEOUT_S)
+        except Exception:
+            log.exception("hologram generation failed for %r", wanted)
+        if spec:
+            await _answer(f"The {spec.get('name', wanted)} is up, sir — built from "
+                          "primitives, so treat the proportions as a sketch.",
+                          user=False)
+        elif near:
+            await _answer(f"I couldn't build the {wanted}, sir. The "
+                          f"{near.replace('_', ' ')} stays up.", user=False)
+        else:
+            have = ", ".join(sorted(k.replace("_", " ") for k in OBJECT_LIBRARY))
+            await _answer(f"I wasn't able to build a {wanted}, sir. "
+                          f"I can project any of: {have}.", tier="system", user=False)
+
+    task = asyncio.get_running_loop().create_task(_build())
+    _builds[key] = task
+    task.add_done_callback(lambda _t: _builds.pop(key, None) if _builds.get(key) is _t else None)
     return True
 
 

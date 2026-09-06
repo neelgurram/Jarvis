@@ -96,10 +96,16 @@ async def project(obj: str, router, extra: str = "") -> dict | None:
         brief += f"\nExtra detail from the user: {extra.strip()[:300]}"
 
     try:
+        # FAST path, deliberately. This is a structured-JSON task, not a
+        # reasoning one, and the deep path lets the model think at length
+        # first: measured live, one attempt spent 58 s producing 9k tokens with
+        # no JSON in them (the thinking ate the output budget) and the next took
+        # 117 s across two 503s. Low thinking on the fast path built an
+        # eleven-part shuttle in 16 s. A sketch a minute late is not a sketch.
         text, _tier = await router.generate(
             [{"role": "system", "content": _SYSTEM},
              {"role": "user", "content": brief}],
-            path="deep",
+            path="fast",
         )
     except Exception:
         log.exception("holo_gen: generation failed for %r", name)

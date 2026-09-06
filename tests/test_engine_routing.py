@@ -98,8 +98,9 @@ def test_an_explicit_hologram_request_is_not_hijacked_and_not_left_to_the_agent(
     seen = route("show me a hologram of a web shooter", agent=a, router=_FakeRouter())
     assert "simulate.request" not in topics(seen)
     assert not a.calls, "a plain hologram request must not be a judgement call"
-    reply = first(seen, "chat.reply")["text"]
-    assert "web shooter" in reply and reply.startswith("I wasn't able")
+    replies = [d["text"] for t, d in seen if t == "chat.reply"]
+    assert replies[0].startswith("Building a web shooter")     # answered at once
+    assert replies[-1].startswith("I wasn't able")              # and honestly, after
 
 
 def test_actually_asking_to_MAKE_web_fluid_still_reaches_an_engine(engines):
