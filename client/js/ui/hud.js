@@ -23,29 +23,48 @@ let masterVisible = true; // "h" master switch — deliberately session-only
 /* ---------- styles ---------- */
 const style = document.createElement("style");
 style.textContent = `
-#hud-telemetry { right: 360px; bottom: 74px; display: flex; gap: 13px;
-  padding: 8px 13px 6px; pointer-events: none; }
-.hud-gauge { display: flex; flex-direction: column; align-items: center; gap: 3px; }
-.hud-gauge svg { display: block; overflow: visible; }
+/* Telemetry sits quietly in the console strip, left of the command bar: no
+   plate, neutral arcs, colour only when a reading needs attention. */
+#hud-telemetry { left: 24px; right: auto; bottom: 26px; display: flex; gap: 12px;
+  padding: 0; pointer-events: none; background: none; border: 0; box-shadow: none; }
+.hud-gauge { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.hud-gauge svg { display: block; overflow: visible; width: 34px; height: 34px; }
+.hud-gauge circle:first-child { stroke: var(--hairline-strong); }
 .hud-gauge .g-arc { transition: stroke-dashoffset 0.7s var(--ease-holo), stroke 0.35s; }
-.hud-gauge .g-val { fill: var(--text); font-family: var(--f-mono); font-size: 9.5px; letter-spacing: 0.5px; }
-.hud-gauge .g-label { font-family: var(--f-mono); font-size: 8px; letter-spacing: 2px; color: var(--text-dim); }
-#hud-banner { top: 62px; left: 50%; transform: translateX(-50%); pointer-events: none;
-  padding: 6px 18px; font-size: 11px; letter-spacing: 3px; color: var(--cyan-300);
-  text-shadow: 0 0 10px rgba(77,232,255,0.35); white-space: nowrap;
-  transition: opacity 0.8s; opacity: 0; }
-#hud-banner.warn { color: var(--amber); border-color: rgba(255,184,77,0.45);
-  text-shadow: 0 0 10px rgba(255,184,77,0.35); }
-#hud-modes { left: 12px; bottom: 96px; display: flex; flex-direction: column;
-  gap: 4px; padding: 9px 12px; pointer-events: none; }
-.hud-mode { font-family: var(--f-mono); font-size: 9px; letter-spacing: 2.5px;
-  color: rgba(127,180,201,0.38); display: flex; align-items: center; gap: 7px;
-  transition: color 0.6s, text-shadow 0.6s; }
-.hud-mode .m-dot { width: 4px; height: 4px; border-radius: 50%;
-  background: currentColor; box-shadow: 0 0 6px currentColor; flex-shrink: 0; }
-.hud-mode.on { color: var(--cyan-300); text-shadow: 0 0 9px var(--a-glow); }
+.hud-gauge .g-arc:not([style*="amber"]) { stroke: var(--text-2) !important; }
+.hud-gauge .g-val { fill: var(--text-1); font-family: var(--f-mono); font-size: 10px; letter-spacing: 0; }
+.hud-gauge .g-label { font-family: var(--f-ui); font-weight: 600; font-size: 10px;
+  letter-spacing: var(--track-label); color: var(--text-3); }
+/* Command banner: one floating chip, top centre, a dot for its tone. */
+#hud-banner { top: 64px; left: 50%; transform: translateX(-50%); pointer-events: none;
+  display: flex; align-items: center; gap: 9px;
+  padding: 7px 16px 7px 13px; border-radius: var(--r-pill);
+  background: var(--surface-tool); border: 1px solid var(--hairline-c);
+  box-shadow: var(--shadow-float);
+  font-family: var(--f-ui); font-weight: 600; font-size: 12px;
+  letter-spacing: var(--track-label); color: var(--text-1); text-shadow: none;
+  white-space: nowrap; transition: opacity 0.8s; opacity: 0; }
+#hud-banner::before { content: ""; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--text-2); flex-shrink: 0; }
+#hud-banner.warn { color: var(--text-1); border-color: rgba(255,184,77,0.35); }
+#hud-banner.warn::before { background: var(--amber); }
+/* Mode readout: only the LIVE mode shows, as a single status chip. The idle
+   list of eight dim names was furniture. */
+#hud-modes { left: 24px; bottom: 84px; display: flex; flex-direction: column;
+  align-items: flex-start; gap: 6px; padding: 0; pointer-events: none;
+  background: none; border: 0; box-shadow: none; }
+.hud-mode { display: none; align-items: center; gap: 7px;
+  padding: 4px 11px 4px 9px; border-radius: var(--r-pill);
+  background: var(--surface-tool-soft); border: 1px solid var(--hairline-c);
+  font-family: var(--f-ui); font-weight: 600; font-size: 11px;
+  letter-spacing: var(--track-label); color: var(--text-2); }
+.hud-mode .m-dot { width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent); flex-shrink: 0; }
+.hud-mode.on { display: flex; }
+@media (max-width: 1180px) { #hud-telemetry, #hud-modes { display: none !important; } }
 .hud-set-row { display: flex; justify-content: space-between; align-items: center; }
-.hud-set-row .lbl { font-family: var(--f-mono); font-size: 10px; letter-spacing: 2px; color: var(--text-dim); }
+.hud-set-row .lbl { font-family: var(--f-ui); font-weight: 600; font-size: 12px;
+  letter-spacing: var(--track-label); color: var(--text-2); }
 `;
 document.head.appendChild(style);
 
@@ -58,7 +77,7 @@ function gaugeMarkup(label) {
   const c = CIRC.toFixed(2);
   return `
     <div class="hud-gauge" data-g="${label}">
-      <svg viewBox="0 0 44 44" width="42" height="42" aria-hidden="true">
+      <svg viewBox="0 0 44 44" width="34" height="34" aria-hidden="true">
         <circle cx="22" cy="22" r="18" fill="none" stroke="rgba(77,232,255,0.10)" stroke-width="2.5"/>
         <circle class="g-arc" cx="22" cy="22" r="18" fill="none" stroke="var(--cyan-400)"
           stroke-width="2.5" stroke-linecap="round"
@@ -156,20 +175,20 @@ function pretty(id) {
 }
 
 JBus.on("hologram.load", (d) => {
-  if (d && d.object) showBanner(`◈ HOLOGRAM — ${pretty(d.object)}`);
+  if (d && d.object) showBanner(`HOLOGRAM · ${pretty(d.object)}`);
 });
 JBus.on("ui.open", (d) => {
   const panel = String((d && d.panel) || "").trim().toUpperCase();
   if (!panel || panel === "HOLOGRAM") return; // hologram.load carries the richer line
-  showBanner(`✦ ${panel} engaged`);
+  showBanner(`${panel} ENGAGED`);
 });
 JBus.on("smarthome.command", (d) => {
-  if (d && d.action === "scene" && d.scene) showBanner(`⌂ SCENE ${d.scene}`);
+  if (d && d.action === "scene" && d.scene) showBanner(`SCENE · ${d.scene}`);
 });
 JBus.on("smarthome.state", (d) => {
-  if (d && typeof d.scene === "string" && d.scene) showBanner(`⌂ SCENE ${d.scene}`);
+  if (d && typeof d.scene === "string" && d.scene) showBanner(`SCENE · ${d.scene}`);
 });
-JBus.on("confirm.request", () => showBanner("⚠ CONFIRMATION REQUIRED", "warn"));
+JBus.on("confirm.request", () => showBanner("CONFIRMATION REQUIRED", "warn"));
 
 /* =============================================================
    3. Active-mode readout — left-bottom mono column
@@ -277,8 +296,8 @@ Panels.register({
         <button class="holo-btn" data-tier="MED">MED</button>
         <button class="holo-btn" data-tier="LOW">LOW</button>
       </div>
-      <div class="mono" style="padding:2px 14px 12px;font-size:9.5px;letter-spacing:2px;color:var(--text-dim);">
-        PRESS "H" TO HIDE / REVEAL THE HUD
+      <div class="hint-line" style="padding:4px 14px 14px;">
+        <kbd class="kbd">H</kbd> hides or reveals the HUD
       </div>`;
 
     body.querySelectorAll("[data-hud-toggle]").forEach((btn) => {

@@ -46,25 +46,31 @@ style.textContent = `
   gap: 8px; padding: 7px 12px; border-left: 2px solid transparent;
   border-bottom: 1px solid rgba(77,232,255,0.07);
   transition: background 0.45s, border-color 0.45s; }
-.gk-glyph { font-size: 15px; color: var(--cyan-400); text-align: center; line-height: 1; }
-.gk-name { font-family: var(--f-mono); font-size: 9.5px; letter-spacing: 1.5px; color: var(--cyan-300); }
-.gk-use { font-size: 12.5px; color: var(--text); }
+/* Several glyphs (hand shapes) are emoji code points; force the monochrome
+   text presentation so they read as line icons, not colour stickers. */
+.gk-glyph { font-size: 15px; color: var(--text-2); text-align: center; line-height: 1;
+  font-family: "Segoe UI Symbol", "Noto Sans Symbols 2", "Apple Symbols", sans-serif;
+  font-variant-emoji: text; }
+.gk-name { font-family: var(--f-ui); font-weight: 600; font-size: 11px; letter-spacing: 0.08em; color: var(--text-1); }
+.gk-use { font-size: 13px; color: var(--text-2); }
 .gk-head { padding: 8px 12px 5px; border-bottom: 1px solid rgba(77,232,255,0.14); flex-shrink: 0; }
-.gk-head span { font-family: var(--f-mono); font-size: 8.5px; letter-spacing: 2.5px; color: var(--text-dim); }
+.gk-head span { font-family: var(--f-ui); font-weight: 600; font-size: 10.5px; letter-spacing: var(--track-label); color: var(--text-3); }
 .gk-rows { flex: 1; overflow-y: auto; }
-.gk-row.gk-live { background: var(--a-fill); border-left-color: var(--cyan-400); }
+.gk-row.gk-live { background: var(--accent-soft); border-left-color: var(--accent); }
 .gk-row.gk-live .gk-glyph, .gk-row.gk-live .gk-name {
   color: var(--cyan-100); text-shadow: 0 0 10px var(--a-glow); }
 .gk-row.gk-live .gk-use { color: var(--cyan-200); }
 .gk-foot { flex-shrink: 0; padding: 10px 12px 12px; border-top: 1px solid rgba(77,232,255,0.14);
   display: flex; flex-direction: column; gap: 10px; }
-.gk-safety { font-family: var(--f-mono); font-size: 9.5px; letter-spacing: 1.5px;
-  color: var(--amber); line-height: 1.55; }
+.gk-safety { font-size: 12.5px; color: var(--text-2); line-height: 1.5; padding-left: 12px;
+  border-left: 2px solid var(--amber); }
 .gk-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-#gk-mini { top: 62px; right: 14px; width: 244px; padding: 8px 10px 9px; }
+#gk-mini { top: 64px; right: 24px; width: 250px; padding: 10px 12px 11px;
+  background: var(--surface-tool); border: 1px solid var(--hairline-c);
+  border-radius: var(--r-panel); box-shadow: var(--shadow-float); }
 .gk-mini-head { display: flex; justify-content: space-between; align-items: center;
-  margin-bottom: 5px; font-family: var(--f-mono); font-size: 9px; letter-spacing: 2.5px;
-  color: var(--cyan-400); }
+  margin-bottom: 6px; font-family: var(--f-ui); font-weight: 600; font-size: 11px;
+  letter-spacing: var(--track-label); color: var(--text-2); }
 .gk-mini-head .gk-unpin { background: none; border: none; cursor: pointer;
   color: var(--text-dim); font-family: var(--f-mono); font-size: 10px; padding: 0 2px; }
 .gk-mini-head .gk-unpin:hover { color: var(--cyan-400); }
@@ -121,7 +127,7 @@ function buildMini() {
   mini.className = "hud-widget";
   mini.innerHTML = `
     <div class="gk-mini-head">
-      <span>✋ GESTURE KEY</span>
+      <span>GESTURE KEY</span>
       <button class="gk-unpin" title="Unpin">✕</button>
     </div>`;
   for (const g of GESTURES.slice(0, 8)) {
@@ -189,7 +195,7 @@ Panels.register({
         </div>
         <div class="gk-rows"></div>
         <div class="gk-foot">
-          <div class="gk-safety">⚠ No destructive action can ever be triggered by gesture alone.</div>
+          <div class="gk-safety">No destructive action can ever be triggered by gesture alone.</div>
           <div class="gk-actions">
             <button class="holo-btn" id="gk-pin"></button>
             <button class="holo-btn" id="gk-cam"></button>

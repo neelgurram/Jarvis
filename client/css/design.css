@@ -1,0 +1,496 @@
+/* JARVIS design layer — the visual pass on top of base.css.
+   Rules and tokens are documented in client/DESIGN.md. In one line: the orb
+   and the command bar are the product; everything else is quieter, solid
+   where you read, and only lights up for real state.
+
+   Loaded AFTER base.css, so it restyles without touching layout logic or any
+   selector the JS depends on. Nothing here animates `filter` on an element
+   that carries backdrop-filter (scripts/css_audit.py enforces that). */
+
+/* ======================= 0. room + type ======================= */
+body { font-family: var(--f-text); letter-spacing: var(--track-tight); }
+
+/* The vignette stays (it frames the stage); the scanline texture and the
+   projector bar that drifted down the screen forever were decoration. */
+#scanlines {
+  background: radial-gradient(ellipse at 50% 46%, transparent 50%, rgba(1, 4, 10, 0.62) 100%);
+}
+#scanlines::after { display: none; }
+
+:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 2px; }
+
+/* keycap chip — every keyboard shortcut is shown as one of these */
+.kbd {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-width: 20px; height: 20px; padding: 0 6px; border-radius: 6px;
+  font-family: var(--f-mono); font-size: 11px; line-height: 1; letter-spacing: 0;
+  color: var(--text-2); background: var(--rest-fill);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -1.5px 0 rgba(0, 0, 0, 0.35);
+}
+.hint-line { font-size: 12.5px; color: var(--text-3); display: flex; align-items: center; gap: 8px; }
+
+/* uppercase interface labels: Rajdhani, readable size, modest tracking */
+.section-label {
+  font-family: var(--f-ui); font-weight: 600; font-size: 11px;
+  letter-spacing: var(--track-label); color: var(--text-3);
+  border-bottom: 1px solid var(--hairline-c); padding: 12px 16px 8px;
+}
+
+/* ======================= 1. status bar ======================= */
+/* Information, not furniture: readable at rest, three tones, and the only
+   colour is a status dot when a state needs you. */
+#statusbar { opacity: 1; padding: 0 24px; }
+.sb-left, .sb-right { gap: 10px; }
+
+#reactor { width: 18px; height: 18px; margin-right: 2px; }
+#reactor .ring, #reactor::after { animation: none; }
+#reactor .ring { border-color: var(--hairline-strong); border-top-color: var(--hairline-strong); }
+#reactor::after { display: none; }
+#reactor .core {
+  inset: 5px; animation: none; background: var(--accent);
+  box-shadow: 0 0 10px 1px var(--a-glow);
+  transition: background var(--t-mid) var(--ease-out), box-shadow var(--t-mid) var(--ease-out);
+}
+/* live state: the mark goes red the moment the link drops */
+body:has(#link-chip.offline) #reactor .core { background: var(--red); box-shadow: 0 0 10px 1px rgba(255, 93, 108, 0.6); }
+
+.wordmark {
+  font-weight: 500; font-size: 12px; letter-spacing: 0.42em;
+  color: var(--text-1); text-shadow: none; margin-right: 6px;
+}
+#clock {
+  font-size: 12px; letter-spacing: 0.06em; color: var(--text-3);
+  min-width: 64px; text-align: right;
+}
+
+/* chips: a word with a status dot (DESIGN.md rule 9) */
+.chip {
+  font-family: var(--f-ui); font-weight: 600; font-size: 11px; letter-spacing: var(--track-label);
+  padding: 3px 10px; border: 0; border-radius: var(--r-pill);
+  color: var(--text-2); background: var(--rest-fill);
+  box-shadow: inset 0 0 0 1px var(--hairline-c); text-shadow: none;
+}
+#statusbar .chip { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 11px 0 9px; }
+#statusbar .chip::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
+  background: var(--text-3); transition: background var(--t-mid) var(--ease-out);
+}
+.chip.ok      { color: var(--text-1); background: var(--rest-fill); box-shadow: inset 0 0 0 1px var(--hairline-c); }
+.chip.warn    { color: var(--amber);  background: rgba(255, 184, 77, 0.07); box-shadow: inset 0 0 0 1px rgba(255, 184, 77, 0.22); }
+.chip.offline { color: #ff8a95;       background: rgba(255, 93, 108, 0.08); box-shadow: inset 0 0 0 1px rgba(255, 93, 108, 0.28); }
+.chip.deep    { color: #c3b2ff;       background: rgba(157, 124, 255, 0.08); box-shadow: inset 0 0 0 1px rgba(157, 124, 255, 0.28); }
+.chip.dim     { color: var(--text-3); background: transparent; box-shadow: inset 0 0 0 1px var(--hairline-c); }
+#statusbar .chip.ok::before      { background: var(--green); }
+#statusbar .chip.warn::before    { background: var(--amber); }
+#statusbar .chip.offline::before { background: var(--red); }
+#statusbar .chip.deep::before    { background: var(--violet); }
+#statusbar .chip.dim::before     { background: transparent; box-shadow: inset 0 0 0 1px var(--text-3); }
+/* the link chip reads "ONLINE" when up — that is a healthy state, give it the green dot */
+#link-chip:not(.offline)::before { background: var(--green); }
+
+/* the SIM pop-out is a button, not a state: no dot, quiet until a run is live */
+#sim-chip.popout { padding: 0 11px; }
+#sim-chip.popout::before { display: none; }
+#sim-chip.popout:hover { color: var(--text-1); background: var(--hover-fill); box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+#sim-chip.popout.ok { color: var(--text-1); box-shadow: inset 0 0 0 1px var(--accent-line); }
+
+/* open-panel names, centre of the bar */
+#mode-dots { gap: 6px; }
+.mode-dot {
+  font-family: var(--f-ui); font-weight: 600; font-size: 11px; letter-spacing: var(--track-label);
+  color: var(--text-3); padding: 4px 10px; border: 0; border-radius: var(--r-pill);
+}
+.mode-dot:hover { color: var(--text-1); background: var(--hover-fill); border: 0; }
+.mode-dot.active { color: var(--text-2); background: var(--rest-fill); box-shadow: inset 0 0 0 1px var(--hairline-c); text-shadow: none; border: 0; }
+
+/* ======================= 2. the hero: command bar ======================= */
+/* One floating object at the bottom of the room. No full-width band behind
+   it — a soft floor fade so it sits ON the stage, not in a toolbar. */
+#console {
+  background: linear-gradient(0deg, rgba(1, 5, 11, 0.7), rgba(1, 5, 11, 0) 100%);
+  padding: 0 24px;
+}
+#console::before { display: none; }
+
+#console-bar {
+  width: min(780px, 100%); height: 60px; gap: 8px; padding: 0 8px;
+  border-radius: var(--r-card);
+  background: var(--surface-tool);
+  box-shadow: 0 28px 56px -18px rgba(0, 0, 0, 0.8), 0 0 0 1px var(--hairline-strong), var(--inner-hi);
+  transition: box-shadow var(--t-mid) var(--ease-out);
+}
+#console-bar::before { display: none; }
+#console-bar.focused {
+  box-shadow: 0 28px 56px -18px rgba(0, 0, 0, 0.8), 0 0 0 1px var(--accent-line),
+              0 0 0 4px rgba(77, 232, 255, 0.07), var(--inner-hi);
+}
+/* listening is live state: the edge turns green while the mic is open */
+#console-bar.listening {
+  box-shadow: 0 28px 56px -18px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(88, 255, 177, 0.55),
+              0 0 0 4px rgba(88, 255, 177, 0.08), var(--inner-hi);
+}
+
+#cmd-field { padding-right: 4px; }
+#cmd-input {
+  height: 44px; padding: 0 44px 0 8px;
+  font-family: var(--f-text); font-size: 16px; letter-spacing: 0; color: var(--text-1);
+  text-shadow: none;
+}
+#cmd-input::placeholder { color: var(--text-3); opacity: 1; }
+#voice-wave { opacity: 0.55; }
+
+/* "/" focuses the bar from anywhere — say so, as a keycap, until you're in it */
+#cmd-field::after {
+  content: "/"; position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+  min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--f-mono); font-size: 12px; color: var(--text-3);
+  background: var(--rest-fill);
+  box-shadow: inset 0 0 0 1px var(--hairline-strong), inset 0 -1.5px 0 rgba(0, 0, 0, 0.35);
+  pointer-events: none; transition: opacity var(--t-fast) var(--ease-out);
+}
+#console-bar.focused #cmd-field::after,
+#console-bar.listening #cmd-field::after { opacity: 0; }
+
+/* mic: a ghost circle; its colour is the listening state, nothing else */
+#mic-btn {
+  width: 44px; height: 44px; color: var(--text-2);
+  background: var(--rest-fill); border: 0; box-shadow: inset 0 0 0 1px var(--hairline-c);
+  transition: color var(--t-mid) var(--ease-out), background var(--t-mid) var(--ease-out),
+              box-shadow var(--t-mid) var(--ease-out), transform var(--t-fast) var(--ease-out);
+}
+#mic-btn:hover { color: var(--text-1); background: var(--hover-fill); transform: none; box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+#mic-btn:active { transform: translateY(1px); }
+#mic-btn.listening {
+  color: var(--green); background: rgba(88, 255, 177, 0.1);
+  box-shadow: inset 0 0 0 1px rgba(88, 255, 177, 0.5);
+}
+#mic-btn.wake { border: 0; }
+#mic-btn.wake::after { top: 5px; right: 5px; width: 6px; height: 6px; box-shadow: 0 0 0 2px var(--surface-1); }
+/* the CSS-drawn capsule becomes a drawn mic glyph (same element, masked) */
+.mic-ico, #mic-btn.listening .mic-ico {
+  width: 20px; height: 20px; border: 0; border-radius: 0; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Crect x='9' y='3' width='6' height='11.5' rx='3'/%3E%3Cpath d='M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.7' stroke-linecap='round'%3E%3Crect x='9' y='3' width='6' height='11.5' rx='3'/%3E%3Cpath d='M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.mic-ico::after { display: none; }
+
+/* real output level while he speaks — a hairline at rest */
+#voice-meter { width: 2px; height: 22px; background: var(--hairline-c); }
+#voice-meter-fill { background: var(--accent); box-shadow: none; }
+
+/* THE primary action. Quiet until there is something to send, then it is the
+   one tactile, accent-lit object on the screen. Enter is shown as a keycap. */
+#exec-btn {
+  height: 44px; padding: 0 10px 0 16px; border: 0; border-radius: 16px;
+  display: inline-flex; align-items: center; gap: 10px;
+  font-family: var(--f-ui); font-weight: 700; font-size: 13px; letter-spacing: 0.1em;
+  color: var(--accent-hi); background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px rgba(77, 232, 255, 0.2), var(--inner-hi);
+  transition: background var(--t-fast) var(--ease-out), color var(--t-fast) var(--ease-out),
+              box-shadow var(--t-fast) var(--ease-out), transform var(--t-fast) var(--ease-out);
+}
+#exec-btn::after {
+  content: "\21B5"; display: inline-flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 6px;
+  font-family: var(--f-mono); font-size: 12px; letter-spacing: 0;
+  background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+#exec-btn:hover { background: rgba(77, 232, 255, 0.2); color: var(--text-1); border: 0; box-shadow: inset 0 0 0 1px var(--accent-line), var(--inner-hi); }
+#exec-btn.armed {
+  animation: none; color: var(--accent-ink);
+  background: var(--btn-accent); box-shadow: var(--btn-glow);
+}
+#exec-btn.armed::after { background: rgba(2, 19, 27, 0.14); box-shadow: inset 0 0 0 1px rgba(2, 19, 27, 0.18); }
+#exec-btn.armed:hover { background: var(--btn-accent); color: var(--accent-ink); transform: translateY(-1px);
+  box-shadow: 0 14px 26px -8px var(--a-glow), inset 0 1px 0 rgba(255, 255, 255, 0.6), inset 0 -1px 0 rgba(0, 0, 0, 0.18); }
+#exec-btn:active, #exec-btn.armed:active { transform: translateY(1px); box-shadow: var(--btn-glow-press); }
+
+/* secondary actions are flat ghost buttons (LOG, and MUTE when present) */
+#log-btn, #mute-btn {
+  height: 44px; padding: 0 12px; border: 0; border-radius: 16px;
+  display: inline-flex; align-items: center; gap: 7px; min-width: 0;
+  font-family: var(--f-ui); font-weight: 600; font-size: 12px; letter-spacing: var(--track-label);
+  color: var(--text-2); background: transparent; box-shadow: none;
+}
+#log-btn::before {
+  content: ""; width: 16px; height: 16px; background: currentColor;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M9 6h11M9 12h11M9 18h7M4.5 6h.01M4.5 12h.01M4.5 18h.01'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M9 6h11M9 12h11M9 18h7M4.5 6h.01M4.5 12h.01M4.5 18h.01'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+#log-btn:hover, #mute-btn:hover { color: var(--text-1); background: var(--hover-fill); border: 0; box-shadow: none; }
+#log-btn:active, #mute-btn:active { transform: translateY(1px); }
+body:has(#log-drawer:not(.hidden)) #log-btn { color: var(--text-1); background: var(--rest-fill); box-shadow: inset 0 0 0 1px var(--hairline-c); }
+#mute-btn::before { box-shadow: none; }
+#mute-btn[aria-pressed="true"] { color: var(--text-1); background: var(--rest-fill); box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+
+/* openers: soft pills above the bar, sentence case, a small prompt glyph */
+#cmd-suggest { bottom: calc(var(--console-h) - 10px); gap: 8px; width: min(960px, calc(100% - 48px)); }
+.cmd-chip {
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 7px 14px 7px 11px; border: 0; border-radius: var(--r-pill);
+  font-family: var(--f-text); font-size: 13px; letter-spacing: 0; color: var(--text-2);
+  background: var(--surface-tool-soft); box-shadow: inset 0 0 0 1px var(--hairline-c);
+}
+.cmd-chip::before {
+  content: ""; width: 12px; height: 12px; flex-shrink: 0; background: var(--text-3);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14M13 6l6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12h14M13 6l6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.cmd-chip:hover {
+  color: var(--text-1); background: var(--surface-tool); border: 0;
+  box-shadow: inset 0 0 0 1px var(--hairline-strong); transform: translateY(-1px);
+}
+.cmd-chip:hover::before { background: var(--text-2); }
+
+/* ======================= 3. transcript ======================= */
+/* Readable over the stage: near-opaque tool fill, reading font, three tones.
+   JARVIS speaks in full cards; your lines are smaller, right-aligned echoes. */
+#transcript { right: 24px; width: 368px; gap: 10px; bottom: calc(var(--console-h) + 6px);
+  transition: opacity var(--t-mid) var(--ease-out), bottom var(--t-slow) var(--ease-holo); }
+/* while the opener chips are up, the subtitles sit above them, not under */
+@media (min-width: 821px) {
+  body:has(#cmd-suggest:not(.hidden)) #transcript { bottom: calc(var(--console-h) + 54px); }
+}
+.sub {
+  padding: 12px 15px 13px; border: 0; border-radius: var(--r-panel);
+  font-family: var(--f-text); font-size: 14.5px; line-height: 1.5; letter-spacing: 0;
+  color: var(--text-1); background: var(--surface-tool);
+  box-shadow: var(--shadow-float);
+}
+.sub.jarvis { border: 0; box-shadow: var(--shadow-float); }
+.sub.user {
+  align-self: flex-end; max-width: 86%; padding: 9px 14px 10px;
+  border: 0; color: var(--text-2); background: var(--surface-tool-soft);
+  box-shadow: 0 0 0 1px var(--hairline-c);
+}
+.sub .who {
+  font-family: var(--f-ui); font-weight: 600; font-size: 10.5px; letter-spacing: var(--track-label);
+  color: var(--text-3); margin-bottom: 3px; display: flex; align-items: center; gap: 6px;
+}
+.sub.jarvis .who { color: var(--text-3); }
+.sub .tier {
+  margin-left: 0; font-size: 9.5px; opacity: 1; padding: 1px 6px; border-radius: 5px;
+  color: var(--text-3); box-shadow: inset 0 0 0 1px var(--hairline-c);
+}
+/* thinking: three dots that fill in — it is live (a request is in flight) */
+.sub.thinking { padding-bottom: 14px; }
+.sub.thinking .dots { display: inline-block; height: 8px; }
+.sub.thinking .dots::after {
+  content: ""; display: inline-block; height: 6px; width: 8px; vertical-align: middle;
+  background: radial-gradient(circle, var(--text-2) 2.6px, transparent 3.2px) 0 50% / 10px 6px repeat-x;
+  animation: think-dots 1.2s steps(1, end) infinite;
+}
+@keyframes think-dots { 0% { width: 8px; } 33% { width: 18px; } 66% { width: 28px; } }
+.sub.filler { opacity: 0.6; font-style: normal; }
+/* the projection + simulation screens centre their subtitle strip */
+.holo-display .sub, .sim-display .sub { text-align: center; }
+.holo-display .sub .who, .sim-display .sub .who { justify-content: center; }
+.holo-display .sub.user, .sim-display .sub.user { align-self: center; }
+
+/* the log drawer is a reading surface: solid, and it replaces the subtitles
+   while it is open instead of stacking on top of them */
+#log-drawer {
+  right: 24px; width: 400px; bottom: calc(var(--console-h) + 6px);
+  background: var(--surface-1); border-radius: var(--r-panel);
+  box-shadow: var(--shadow-float-hi), var(--inner-hi);
+}
+body:has(#log-drawer:not(.hidden)) #transcript { opacity: 0; }
+#log-body { padding: 14px 16px; }
+.log-msg { font-size: 14px; line-height: 1.55; margin-bottom: 14px; color: var(--text-1); }
+.log-msg .who { font-family: var(--f-ui); font-weight: 600; font-size: 10.5px; letter-spacing: var(--track-label); margin-bottom: 3px; }
+.log-msg.user { color: var(--text-2); }
+.log-msg.user .who, .log-msg.jarvis .who { color: var(--text-3); }
+
+/* ======================= 4. panels ======================= */
+/* Panels are things you READ: solid surface, 16px radius, hairline + diffuse
+   shadow. No corner brackets, no sheen, no sweep — the 3-D tilt and the
+   materialize wipe already say "hologram". */
+.panel {
+  background: var(--surface-1); border-radius: var(--r-panel);
+  box-shadow: var(--shadow-float), var(--inner-hi);
+}
+.panel:not(.focused) { opacity: 0.9; }
+.panel.focused { box-shadow: var(--shadow-float-hi), var(--inner-hi); }
+.panel::before { background: linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 140px); opacity: 1; border-radius: var(--r-panel); }
+.panel::after, .panel.focused::after { display: none; }
+.panel .p-scan { display: none; }
+.panel.derez { animation: plate-out-soft 0.2s var(--ease-out) forwards; }
+@keyframes plate-out-soft {
+  0%   { opacity: 1; clip-path: inset(0 round 16px); }
+  100% { opacity: 0; clip-path: inset(49% 0 49% 0 round 16px); }
+}
+
+.panel-titlebar, .panel.focused .panel-titlebar {
+  height: 46px; padding: 0 8px 0 16px; background: transparent;
+  border-bottom: 1px solid var(--hairline-c);
+}
+.panel-titlebar .p-title, .panel.focused .panel-titlebar .p-title {
+  gap: 10px; font-family: var(--f-ui); font-weight: 600; font-size: 12.5px;
+  letter-spacing: var(--track-label); color: var(--text-2); text-shadow: none;
+}
+.panel.focused .panel-titlebar .p-title { color: var(--text-1); }
+.p-title .ico-svg { width: 16px; height: 16px; color: var(--text-3); flex-shrink: 0; }
+.panel.focused .p-title .ico-svg { color: var(--text-2); }
+.p-actions { gap: 2px; }
+.p-btn {
+  width: 30px; height: 30px; display: grid; place-items: center;
+  border: 0; border-radius: var(--r-control); color: var(--text-3); background: transparent;
+}
+.p-btn .ico-svg { width: 14px; height: 14px; }
+.p-btn:hover { color: var(--text-1); background: var(--hover-fill); box-shadow: none; border: 0; }
+.p-btn.p-close:hover { color: #ff8a95; background: rgba(255, 93, 108, 0.1); box-shadow: none; border: 0; }
+.p-btn:active { background: var(--rest-fill); }
+
+/* buttons inside panels: flat ghost by default; "on" toggles get the soft
+   accent fill (that is state, not decoration) */
+.holo-btn {
+  padding: 7px 14px; border: 0; border-radius: var(--r-control);
+  font-family: var(--f-ui); font-weight: 600; font-size: 12.5px; letter-spacing: 0.08em;
+  color: var(--text-1); background: var(--rest-fill);
+  box-shadow: inset 0 0 0 1px var(--hairline-c);
+}
+.holo-btn:hover { color: var(--text-1); background: var(--hover-fill); border: 0;
+  box-shadow: inset 0 0 0 1px var(--hairline-strong); transform: none; }
+.holo-btn:active { transform: translateY(1px); }
+.holo-btn:disabled:hover { background: var(--rest-fill); color: var(--text-1); box-shadow: inset 0 0 0 1px var(--hairline-c); }
+.holo-btn.active { color: var(--accent-hi); background: var(--accent-soft); border: 0;
+  box-shadow: inset 0 0 0 1px var(--accent-line); }
+.holo-btn.danger { color: #ff8a95; background: transparent; border: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 93, 108, 0.26); }
+.holo-btn.danger:hover { background: rgba(255, 93, 108, 0.1); border: 0;
+  box-shadow: inset 0 0 0 1px rgba(255, 93, 108, 0.45); }
+
+/* form controls that panels style inline get the same soft geometry */
+.panel-body select, .panel-body input[type="text"], .panel-body input[type="search"],
+.panel-body input[type="number"], .panel-body textarea {
+  border-radius: var(--r-control) !important;
+  border-color: var(--hairline-strong) !important;
+  background-color: var(--surface-2) !important;
+  color: var(--text-1) !important;
+  font-family: var(--f-text) !important;
+}
+
+/* ======================= 5. dock ======================= */
+#dock {
+  left: 14px; border-radius: var(--r-card);
+  background: var(--surface-tool); border: 0;
+  box-shadow: var(--shadow-float), var(--inner-hi);
+}
+#dock::before { display: none; }
+#dock-edge::after { background: linear-gradient(180deg, transparent, var(--hairline-strong), transparent); opacity: 1; width: 3px; }
+.dock-list { gap: 4px; }
+.dock-btn { border-radius: 14px; color: var(--text-3); }
+.dock-btn .dock-ring { display: none; }
+.dock-btn:hover { color: var(--text-1); background: var(--hover-fill); transform: none; }
+.dock-btn:active { transform: translateY(1px); }
+.dock-btn.open { color: var(--text-1); background: var(--rest-fill); }
+.dock-btn.active { background: var(--hover-fill); }
+.dock-btn .ico { display: grid; place-items: center; }
+.dock-btn .ico-svg { width: 20px; height: 20px; }
+.dock-btn.open .ico { text-shadow: none; }
+.ico-glyph { font-size: 16px; line-height: 1; font-family: "Segoe UI Symbol", sans-serif; font-variant-emoji: text; }
+/* which panel is active: a short bar on the rail — live state, no glow */
+.dock-indicator { left: 2px; width: 3px; background: var(--accent); box-shadow: none; border-radius: 3px; }
+.dock-btn .lbl {
+  padding: 6px 10px; border-radius: 8px; border: 0;
+  font-family: var(--f-ui); font-weight: 600; font-size: 11.5px; letter-spacing: var(--track-label);
+  color: var(--text-1); background: var(--surface-1);
+  box-shadow: var(--shadow-float);
+}
+.dock-btn .lbl::before { display: none; }
+
+/* ======================= 6. toasts, confirm ======================= */
+#toast-root { top: calc(var(--statusbar-h) + 12px); right: 24px; gap: 10px; }
+.toast {
+  min-width: 260px; max-width: 380px; padding: 12px 16px 12px 32px;
+  border: 0; border-radius: 14px;
+  font-family: var(--f-text); font-size: 13.5px; line-height: 1.45; color: var(--text-1);
+  background: var(--surface-1); box-shadow: var(--shadow-float-hi), var(--inner-hi);
+}
+.toast::after { display: none; }
+.toast::before {
+  content: ""; position: absolute; left: 14px; top: 18px; width: 7px; height: 7px;
+  border-radius: 50%; background: var(--accent);
+}
+.toast.warn::before  { background: var(--amber); }
+.toast.error::before { background: var(--red); }
+.toast.info::before  { background: var(--accent); }
+
+.confirm-overlay { background: rgba(1, 5, 11, 0.74); }
+.confirm-box, .confirm-box.destructive {
+  width: 440px; padding: 28px 28px 24px; text-align: left;
+  border: 0; border-radius: var(--r-card);
+  background: var(--surface-1); box-shadow: var(--shadow-float-hi), var(--inner-hi);
+}
+.confirm-box h3 {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 14px;
+  font-family: var(--f-ui); font-weight: 600; font-size: 12px;
+  letter-spacing: var(--track-label); color: var(--amber);
+}
+.confirm-box.destructive h3 { color: #ff8a95; }
+.confirm-box h3 .ico-svg { width: 18px; height: 18px; flex-shrink: 0; }
+.confirm-box p { font-size: 18px; font-weight: 600; line-height: 1.35; letter-spacing: var(--track-tight); color: var(--text-1); margin-bottom: 10px; }
+.confirm-box .detail {
+  font-size: 12.5px; color: var(--text-2); margin-bottom: 22px;
+  padding: 9px 12px; border-radius: var(--r-control); background: var(--rest-fill);
+  box-shadow: inset 0 0 0 1px var(--hairline-c);
+}
+.confirm-box .detail:empty { display: none; }
+.confirm-actions { justify-content: flex-end; gap: 8px; flex-direction: row-reverse; }
+.confirm-actions button {
+  height: 42px; padding: 0 20px; border: 0; border-radius: 14px;
+  font-family: var(--f-ui); font-weight: 700; font-size: 13px; letter-spacing: 0.1em;
+}
+.confirm-actions button:hover { box-shadow: none; transform: none; }
+.confirm-actions button:active { transform: translateY(1px); }
+/* approve = the one tactile button on this screen; red when it destroys */
+.btn-approve { color: var(--accent-ink); background: var(--btn-accent); box-shadow: var(--btn-glow); border: 0; }
+.btn-approve:hover { box-shadow: 0 14px 26px -8px var(--a-glow), inset 0 1px 0 rgba(255, 255, 255, 0.6) !important; }
+.confirm-box.destructive .btn-approve {
+  color: #2a0307;
+  background: radial-gradient(100% 100% at 65% 85%, rgba(255, 255, 255, 0.3), transparent 60%),
+              radial-gradient(115% 115% at 10% 15%, #ffb3ba, #ff5d6c 55%, #d23a4b);
+  box-shadow: 0 10px 22px -8px rgba(255, 93, 108, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.btn-deny { color: var(--text-2); background: transparent; border: 0; box-shadow: inset 0 0 0 1px var(--hairline-strong); }
+.btn-deny:hover { color: var(--text-1); background: var(--hover-fill); }
+
+/* ======================= 7. HUD widgets (shared) ======================= */
+.hud-widget {
+  border: 0; border-radius: var(--r-control);
+  background: var(--surface-tool); box-shadow: var(--shadow-float);
+  font-family: var(--f-mono); color: var(--text-2);
+}
+
+/* ======================= 8. narrow screens ======================= */
+@media (max-width: 820px) {
+  :root { --console-h: 84px; }
+  #statusbar { padding: 0 14px; }
+  #console { padding: 0 12px; }
+  #console-bar { height: 56px; gap: 6px; padding: 0 6px; border-radius: 22px; }
+  #cmd-field::after, #voice-meter { display: none; }
+  #cmd-input { padding: 0 6px; font-size: 15px; }
+  #transcript { right: 12px; left: 12px; width: auto; max-height: 42vh; }
+  #log-drawer { right: 12px; left: 12px; width: auto; }
+  #toast-root { right: 12px; left: 12px; }
+  .toast { max-width: none; }
+}
+@media (max-width: 600px) {
+  .wordmark { font-size: 11px; letter-spacing: 0.3em; }
+  #statusbar #clock, #statusbar #tier-chip, #statusbar #sim-chip { display: none; }
+  #mic-btn { width: 42px; height: 42px; }
+  #exec-btn { padding: 0 12px; height: 42px; font-size: 12px; }
+  #exec-btn::after { display: none; }
+  #log-btn { padding: 0 10px; height: 42px; font-size: 0; gap: 0; }
+  #mute-btn { padding: 0 10px; height: 42px; font-size: 11px; }
+  #log-btn::before { width: 18px; height: 18px; }
+}
+
+/* ======================= 9. motion ======================= */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important; animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important; scroll-behavior: auto !important;
+  }
+}

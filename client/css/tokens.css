@@ -31,9 +31,14 @@
   --a-faint: rgba(77, 232, 255, 0.05);
   --a-hairline: rgba(77, 232, 255, 0.16);
 
-  --text: #dcf5ff;
-  --text-dim: #93bccd;   /* lifted for contrast — was too grey on glass */
-  --text-mute: #6d94a6;
+  /* THREE TEXT TONES, nothing else (DESIGN.md rule 2). The legacy names map
+     onto them so every panel collapses to the same ramp. */
+  --text-1: #e8f6fb;     /* primary   — what you read */
+  --text-2: #9fb9c5;     /* secondary — ~62%: labels, user lines, meta */
+  --text-3: #647d89;     /* tertiary  — ~40%: eyebrows, hints, rest state */
+  --text: var(--text-1);
+  --text-dim: var(--text-2);
+  --text-mute: var(--text-3);
 
   /* glass: a cool tinted pane, not a muddy grey wash */
   --glass: linear-gradient(180deg, rgba(9, 26, 44, 0.78), rgba(3, 12, 24, 0.86));
@@ -87,10 +92,14 @@
   --s-4: 16px;
   --s-5: 24px;
 
-  /* radii + elevation */
-  --r-sm: 4px;
-  --r-md: 7px;
-  --r-lg: 12px;
+  /* radii + elevation — soft geometry: 10 controls / 16 panels / 24 cards.
+     The legacy names are re-pointed so inline panel styles soften too. */
+  --r-control: 10px;
+  --r-panel: 16px;
+  --r-card: 24px;
+  --r-sm: 8px;
+  --r-md: var(--r-control);
+  --r-lg: var(--r-panel);
   --r-pill: 999px;
   --shadow-1: 0 6px 20px rgba(0, 0, 0, 0.45);
   --shadow-2: 0 14px 40px rgba(0, 0, 0, 0.55);
@@ -100,10 +109,10 @@
                  0 0 46px -12px rgba(77, 232, 255, 0.30);
 
   /* layout */
-  --statusbar-h: 50px;
-  --console-h: 80px;
-  --dock-w: 62px;
-  --dock-icon: 44px;
+  --statusbar-h: 52px;
+  --console-h: 96px;
+  --dock-w: 56px;
+  --dock-icon: 40px;
 
   /* 3D shell — panels are glass plates hanging in a room, not flat rectangles */
   --perspective: 1700px;
@@ -117,6 +126,53 @@
   --t-fast: 0.16s;
   --t-mid: 0.24s;
   --t-slow: 0.46s;
+
+  /* ===== design layer (client/DESIGN.md) — read by css/design.css ===== */
+  /* type: Rajdhani is the interface voice (labels, buttons, titles); reading
+     text uses the platform sans so it stays legible over the 3-D stage;
+     Orbitron is the wordmark only; Share Tech Mono is numbers + keycaps. */
+  --f-text: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
+            "SF Pro Text", "Inter", Roboto, sans-serif;
+  --track-label: 0.12em;  /* uppercase interface labels */
+  --track-tight: -0.01em; /* reading text and large headings */
+
+  /* the one accent — spent once per screen: the primary action + live state */
+  --accent: var(--cyan-400);
+  --accent-hi: var(--cyan-200);
+  --accent-lo: var(--cyan-500);
+  --accent-ink: #02131b;        /* text sitting on the accent fill */
+  --accent-soft: rgba(77, 232, 255, 0.14);
+  --accent-line: rgba(77, 232, 255, 0.42);
+
+  /* materials: SOLID surfaces for anything you read (panels, drawers, modals);
+     TOOL glass only for the things that float over the stage (command bar,
+     transcript, chips, tooltips). Blur stays off — see --glass-blur. */
+  --surface-1: #08131f;         /* panels, drawers, modals — opaque */
+  --surface-2: #0c1b2a;         /* raised controls on a surface */
+  --surface-tool: rgba(8, 19, 32, 0.86);
+  --surface-tool-soft: rgba(8, 19, 32, 0.62);
+  --hairline-c: rgba(200, 236, 255, 0.08);
+  --hairline-strong: rgba(200, 236, 255, 0.15);
+  --hairline: 1px solid var(--hairline-c);
+  --hover-fill: rgba(220, 244, 255, 0.06);
+  --rest-fill: rgba(220, 244, 255, 0.035);
+  --inner-hi: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+  /* diffuse elevation: big blur, low opacity, plus a hairline ring */
+  --shadow-float: 0 24px 48px -12px rgba(0, 0, 0, 0.6), 0 0 0 1px var(--hairline-c);
+  --shadow-float-hi: 0 32px 72px -16px rgba(0, 0, 0, 0.75), 0 0 0 1px var(--hairline-strong);
+
+  /* the tactile primary button */
+  --btn-accent:
+    radial-gradient(100% 100% at 65% 85%, rgba(255, 255, 255, 0.32), transparent 60%),
+    radial-gradient(115% 115% at 10% 15%, var(--accent-hi), var(--accent) 55%, var(--accent-lo));
+  --btn-glow:
+    0 10px 22px -8px var(--a-glow),
+    inset 0 1px 0 rgba(255, 255, 255, 0.55),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.18);
+  --btn-glow-press:
+    0 4px 10px -6px var(--a-glow),
+    inset 0 1px 2px rgba(0, 0, 0, 0.22);
 
   /* head parallax (written by stage/parallax.js) */
   --parallax-x: 0px;
@@ -169,9 +225,21 @@ body.q-med { --glass-blur: none; --tilt-max: 2.6deg; --depth-back: -32px; }
   --a-faint: rgba(255, 154, 46, 0.05);
   --a-hairline: rgba(255, 154, 46, 0.16);
 
-  --text: #ffeed6;
-  --text-dim: #d0a479;
-  --text-mute: #9a7452;
+  --text-1: #fff1dc;
+  --text-2: #cfae8c;
+  --text-3: #8d7058;
+
+  --accent-ink: #1a0b02;
+  --accent-soft: rgba(255, 154, 46, 0.14);
+  --accent-line: rgba(255, 154, 46, 0.42);
+  --surface-1: #110904;
+  --surface-2: #1a0f07;
+  --surface-tool: rgba(20, 11, 5, 0.86);
+  --surface-tool-soft: rgba(20, 11, 5, 0.62);
+  --hairline-c: rgba(255, 230, 200, 0.08);
+  --hairline-strong: rgba(255, 230, 200, 0.15);
+  --hover-fill: rgba(255, 238, 214, 0.06);
+  --rest-fill: rgba(255, 238, 214, 0.035);
 
   --glass: linear-gradient(180deg, rgba(38, 19, 6, 0.78), rgba(14, 7, 3, 0.88));
   --glass-flat: rgba(24, 12, 5, 0.84);

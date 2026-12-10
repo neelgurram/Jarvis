@@ -2,6 +2,7 @@
 // Red accent for destructive categories; approval only by click/voice, never gesture.
 import { JBus } from "../core/bus.js";
 import { Sound } from "../core/sound.js";
+import { icon } from "./icons.js";
 
 const layer = document.getElementById("overlay-layer");
 const DESTRUCTIVE = new Set(["delete", "system", "purchase"]);
@@ -13,7 +14,7 @@ JBus.on("confirm.request", (d) => {
   const destructive = DESTRUCTIVE.has(d.category) ? " destructive" : "";
   ov.innerHTML = `
     <div class="confirm-box${destructive}">
-      <h3>⚠ CONFIRMATION REQUIRED — ${(d.category || "action").toUpperCase()}</h3>
+      <h3>${icon("alert")}<span>CONFIRMATION REQUIRED · ${(d.category || "action").toUpperCase()}</span></h3>
       <p>${d.description || "Confirm this action"}</p>
       <div class="detail">${d.detail || ""}</div>
       <div class="confirm-actions">

@@ -11,6 +11,12 @@
 import { JBus } from "../core/bus.js";
 import { Store } from "../core/store.js";
 import { Sound } from "../core/sound.js";
+import { icon, hasIcon } from "./icons.js";
+
+// Panel id -> drawn icon. The registry's `icon` glyph is the fallback for any
+// panel the icon set does not know yet (several were colour emoji).
+const glyph = (def) => (hasIcon(def.id) ? icon(def.id)
+  : def.icon ? `<span class="ico-glyph">${def.icon}</span>` : icon("panel"));
 
 const registry = new Map();
 const open = new Map();
@@ -67,10 +73,10 @@ function openPanel(id, ctx) {
   el.style.top = (saved?.y ?? 26 + open.size * 30) + "px";
   el.innerHTML = `
     <div class="panel-titlebar">
-      <span class="p-title">◈ ${def.title}</span>
+      <span class="p-title">${glyph(def)}<span class="p-name">${def.title}</span></span>
       <div class="p-actions">
-        <button class="p-btn p-max" title="Maximize">▢</button>
-        <button class="p-btn p-close" title="Close">✕</button>
+        <button class="p-btn p-max" title="Maximize" aria-label="Maximize">${icon("maximize")}</button>
+        <button class="p-btn p-close" title="Close" aria-label="Close">${icon("close")}</button>
       </div>
     </div>
     <div class="panel-body"></div>
@@ -169,7 +175,7 @@ function renderDock() {
     b.dataset.panel = def.id;
     b.type = "button";
     b.setAttribute("aria-label", def.title);
-    b.innerHTML = `${RING}<span class="ico">${def.icon || "◈"}</span><span class="lbl">${def.title}</span>`;
+    b.innerHTML = `${RING}<span class="ico">${glyph(def)}</span><span class="lbl">${def.title}</span>`;
     b.onclick = () => (open.has(def.id) ? closePanel(def.id) : openPanel(def.id));
     list.appendChild(b);
 
