@@ -9,3 +9,10 @@ node_modules/
 *.log
 client/assets/models/cache/
 voices/
+
+# Custom hologram models stay local: third-party .glb files are not redistributed.
+client/assets/models/custom/*.glb
+client/assets/models/custom/*.gltf
+client/assets/models/custom/*.bin
+client/assets/models/custom/index.json
+tmp_hunt/

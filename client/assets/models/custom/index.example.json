@@ -1,0 +1,5 @@
+{
+  "models": [
+    { "id": "katana", "name": "Katana", "file": "katana.glb", "scale": 1 }
+  ]
+}
